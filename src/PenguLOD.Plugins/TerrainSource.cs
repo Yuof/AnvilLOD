@@ -39,6 +39,7 @@ internal sealed class TerrainSource
     internal readonly TerrainHeights Heights;
     private readonly Dictionary<CellCoord, float> _water;
     private readonly HashSet<CellCoord> _knownCells;
+    private readonly HashSet<CellCoord> _defaultHeightCells;
     /// <summary>Existing terrain meshes as height fields, shared by the forks. A row of a heightmap crosses every tile
     /// of the worldspace, so this holds more than one tile's neighbourhood.</summary>
     private readonly ExistingMeshes _meshes;
@@ -66,6 +67,7 @@ internal sealed class TerrainSource
         _materialSettings = parent._materialSettings; _materials = parent._materials.Fork(); _assets = parent._assets; _world = parent._world;
         _grid = parent._grid; _fallback = parent._fallback; _defaultLand = parent._defaultLand; _defaultWater = parent._defaultWater; _ct = parent._ct;
         Cells = parent.Cells; Heights = parent.Heights; _water = parent._water; _knownCells = parent._knownCells; _meshes = parent._meshes;
+        _defaultHeightCells = parent._defaultHeightCells;
         HasLodWater = parent.HasLodWater;
     }
     /// <summary>Starts a tile: what it uses is then reported for that tile alone.</summary>
@@ -78,12 +80,24 @@ internal sealed class TerrainSource
         records ??= TerrainRecords.Read(game, ct, new HashSet<FormKey> { world.FormKey });
         Cells = []; Heights = new(); _water = []; _knownCells = []; _meshes = new();
         if (fillUncoveredLand) (_defaultLand, _defaultWater) = TerrainInputs.Defaults(world);
+        var landscapes = records.Land(world.FormKey);
+        _defaultHeightCells = [];
+        if (fallback && _defaultLand.HasValue && world.Parent?.Flags.HasFlag(WorldspaceParent.Flag.UseLandData) != true
+            && landscapes.Any(entry => entry.Land.VertexHeightMap is not null))
+        {
+            // A CELL can paint textures without supplying any terrain geometry. Old BTRs can contain deep flat pits here.
+            // Preserve baked coverage when a LAND declares geometric data, even if its height payload was stripped.
+            _defaultHeightCells.UnionWith(records.Cells(world.FormKey).Select(entry => entry.Coord));
+            _defaultHeightCells.ExceptWith(landscapes.Where(entry => entry.Land.VertexHeightMap is not null
+                || entry.Land.VertexNormals is not null || entry.Land.Flags?.HasFlag(Landscape.Flag.VertexNormalsHeightMap) == true)
+                .Select(entry => entry.Coord));
+        }
         var textures = new Dictionary<FormKey, LandTextures?>();
         _season = season; _defaultDiffuse = defaultDiffuse; _assets = assets; _world = grid.Worldspace; _grid = grid; _fallback = fallback; _ct = ct;
         _defaultNormal = defaultNormal; _materialSettings = materials ?? new(); _materialSettings.Validate();
         _materials = new(assets, _materialSettings, ct, sharedTextures);
         HasLodWater = world.LodWater.FormKeyNullable is { IsNull: false };
-        foreach (var (coord, land) in records.Land(world.FormKey))
+        foreach (var (coord, land) in landscapes)
         {
             ct.ThrowIfCancellationRequested();
             if (land.VertexHeightMap is not { } vh) continue;
@@ -136,24 +150,34 @@ internal sealed class TerrainSource
         }
     }
     internal IEnumerable<QuadKey> Tiles(IReadOnlyCollection<LodLevel> levels) => TerrainInputs.PlanTiles(_grid, Cells.Keys, _assets, levels, _fallback);
-    internal float? Height(float x,float y)
+    internal float? Height(float x,float y) => Height(x, y, landOnly: false);
+    private float? Height(float x, float y, bool landOnly)
     {
         float gx=x/128, gy=y/128; int ix=(int)MathF.Floor(gx), iy=(int)MathF.Floor(gy);
         float fx=gx-ix, fy=gy-iy;
         float? Vertex(int a,int b)
         {
-            var land=LandVertex(a,b);if(land is not null)return land;
+            var land=LandVertex(a,b);if(land is not null || landOnly)return land;
             if(!_fallback)return _defaultLand;
             if(_fallbackVertices.TryGetValue((a,b),out var known))return known;
             // High-resolution texture pixels repeatedly interpolate the same 128-unit terrain vertices.
             if(_fallbackVertices.Count>=65536)_fallbackVertices.Clear();
-            return _fallbackVertices[(a,b)]=FallbackHeight(a*128f,b*128f)??_defaultLand;
+            return _fallbackVertices[(a,b)]=TouchesDefaultHeightCell(a >> 5, b >> 5, a % 32 == 0, b % 32 == 0)
+                ? _defaultLand : FallbackHeight(a*128f,b*128f)??_defaultLand;
         }
         var a=Vertex(ix,iy); if(a is null) return null;
         var b=fx<.00001f ? a : Vertex(ix+1,iy); var c=fy<.00001f ? a : Vertex(ix,iy+1);
         var d=fy<.00001f ? b : fx<.00001f ? c : Vertex(ix+1,iy+1);
         if(b is null || c is null || d is null) return null;
         return (a.Value*(1-fx)+b.Value*fx)*(1-fy)+(c.Value*(1-fx)+d.Value*fx)*fy;
+    }
+    private bool TouchesDefaultHeightCell(int x, int y, bool west, bool south)
+    {
+        if (_defaultHeightCells.Count == 0) return false;
+        return _defaultHeightCells.Contains(new(x, y))
+            || west && _defaultHeightCells.Contains(new(x - 1, y))
+            || south && _defaultHeightCells.Contains(new(x, y - 1))
+            || west && south && _defaultHeightCells.Contains(new(x - 1, y - 1));
     }
     private float? LandVertex(int gx,int gy)
     {
@@ -197,6 +221,25 @@ internal sealed class TerrainSource
             using var ms=new MemoryStream(); stream.CopyTo(ms); var mesh=NifGeometryReader.Read(path,ms.ToArray(),passthru:true,includeUnshaded:true);
             if(mesh.Parts.Count==0) throw new InvalidDataException("Existing terrain cannot be read: "+path);
             float span=(int)tile.Level*4096f; Interlocked.Increment(ref _meshes.Loaded);
+            // A decimated BTR triangle can extend from an empty CELL into unrecorded land. Correct the stale
+            // endpoint before interpolation, otherwise the baked slope remains visible beyond the shared edge.
+            if (_defaultHeightCells.Count > 0)
+            {
+                foreach (var part in mesh.Parts.Where(p => !ReferenceEquals(p.Material, NifGeometryReader.UnshadedMaterial)))
+                {
+                    for (int i = 0; i < part.Positions.Length; i++)
+                    {
+                        ref var vertex = ref part.Positions[i];
+                        if (vertex.Z == _defaultLand!.Value) continue;
+                        float x = vertex.X + tile.X * 4096f, y = vertex.Y + tile.Y * 4096f;
+                        var cell = CellCoord.FromWorld(x, y);
+                        if (!TouchesDefaultHeightCell(cell.X, cell.Y, x % 4096 == 0, y % 4096 == 0)) continue;
+                        // LAND already wins on its own edge. Preserve the baked endpoint of a coarse triangle
+                        // there so adjoining unrecorded cells keep their existing relief.
+                        if (Height(x, y, landOnly: true) is null) vertex.Z = _defaultLand.Value;
+                    }
+                }
+            }
             TriangleField Field(bool water)=>new(mesh.Parts.Where(p=>ReferenceEquals(p.Material,NifGeometryReader.UnshadedMaterial)==water)
                 .SelectMany(p=>Enumerable.Range(0,p.Triangles.Length/3).Select(i=>(p.Positions[p.Triangles[i*3]],p.Positions[p.Triangles[i*3+1]],p.Positions[p.Triangles[i*3+2]]))),span);
             return (Field(false),Field(true));
@@ -369,8 +412,10 @@ internal sealed class TerrainRecords
         {
             ct.ThrowIfCancellationRequested();
             var cell = ctx.Record;
-            if (cell.IsDeleted || cell.Grid is not { } point
-                || !ctx.TryGetParentSimpleContext<IWorldspaceGetter>(out var ws) || !worlds.Contains(ws.Record.FormKey)) continue;
+            // The worldspace's persistent reference container can carry a synthetic grid coordinate.
+            if (cell.IsDeleted || (cell.MajorRecordFlagsRaw & 0x400) != 0 || cell.Grid is not { } point
+                || !ctx.TryGetParentSimpleContext<IWorldspaceGetter>(out var ws) || !worlds.Contains(ws.Record.FormKey)
+                || ws.Record.TopCell?.FormKey == cell.FormKey) continue;
             if (!found._cells.TryGetValue(ws.Record.FormKey, out var list)) found._cells[ws.Record.FormKey] = list = [];
             list.Add((new(point.Point.X, point.Point.Y), cell.Flags.HasFlag(Cell.Flag.HasWater), cell.WaterHeight));
         }

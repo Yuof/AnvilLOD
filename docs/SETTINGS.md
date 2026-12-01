@@ -309,7 +309,7 @@ them; also regenerate object LOD when its terrain input changes.
 | --- | --- |
 | Terrain output | Destination for the terrain mod. Keep it separate from the other outputs. |
 | Fill missing landscape from existing terrain LOD | Uses existing terrain tiles where source landscape is unavailable. On by default. |
-| Fill uncovered land at the default height | Where a tile has neither landscape records nor existing terrain LOD, makes the land flat at the worldspace's default height with the default texture. On by default. Off: the run stops before the first tile and lists those tiles. |
+| Fill uncovered land at the default height | Enabled by default. Fills uncovered terrain at the worldspace default height. In worlds with their own landscape, recorded exterior cells with no landscape geometry use that height, including cells that only paint textures. Adjoining LAND supplies the shared edge. Unrecorded cells can use existing terrain meshes. Turning this off restores mesh fallback in empty cells and stops generation on uncovered gaps. |
 | Use the default texture for missing landscape textures | Paints layers whose texture is not installed, or whose record cannot be resolved, with the default landscape texture and reports them. On by default. Off: the run stops before the first tile and lists every missing texture. |
 | Generate seasonal terrain from Seasons of Skyrim swaps | Builds seasonal variants from installed swaps. Off by default. This is the same switch as **Seasonal LOD** in Object LOD. |
 | Winter / Spring / Summer / Autumn | The seasons to generate, all on by default. The same choice as the **Seasonal LOD** season boxes in Object LOD. |

@@ -2,6 +2,7 @@ using Mutagen.Bethesda;
 using Mutagen.Bethesda.Plugins;
 using Mutagen.Bethesda.Skyrim;
 using PenguLOD.Core.World;
+using PenguLOD.Meshes;
 using PenguLOD.Meshes.Nif;
 using PenguLOD.Plugins;
 using PenguLOD.Testing;
@@ -19,6 +20,93 @@ public sealed class TerrainInputTests
         TextureImages.Decode(File.ReadAllBytes(GamePath.ToFileSystemPath(f.Output, @"textures\terrain\FixtureWorld\FixtureWorld.4.-4.-4.dds")));
     private static IEnumerable<Cell> Cells(SkyrimMod mod) => mod.Worldspaces.Single().SubCells.SelectMany(b => b.Items).SelectMany(b => b.Items);
     private sealed class Lines : IProgress<string> { public List<string> Seen { get; } = []; public void Report(string value) => Seen.Add(value); }
+
+    [Theory]
+    [InlineData(true, false, -2048f)]
+    [InlineData(false, false, -4684f)]
+    [InlineData(true, true, -4684f)]
+    public void ExteriorCellWithoutLandscapeUsesTheWorldPlaneUpToItsSharedBorders(bool fill, bool inherited, float expected)
+    {
+        using var f = new TerrainFixture(missingCell: true, editMod: mod =>
+        {
+            Cells(mod).Single(c => c.Grid!.Point.X == -2 && c.Grid.Point.Y == -1).Landscape = null;
+            var world = mod.Worldspaces.Single();
+            world.TopCell = new Cell(mod.GetNextFormKey(), SkyrimRelease.SkyrimSE)
+            {
+                MajorRecordFlagsRaw = 0x400,
+                Grid = new CellGrid { Point = new(-1, -1) }
+            };
+            if (inherited)
+            {
+                var parent = mod.Worldspaces.AddNew();
+                world.Parent = new WorldspaceParent { Flags = WorldspaceParent.Flag.UseLandData };
+                world.Parent.Worldspace.SetTo(parent);
+            }
+        });
+        var tile = TerrainTileBuilder.Build(new("FixtureWorld", LodLevel.Lod4, -4, -4), (_, _) => -4684, (_, _) => null);
+        TextureFixture.Put(f.Textures.Data, @"meshes\terrain\FixtureWorld\FixtureWorld.4.-4.-4.btr", tile.Bytes);
+        using var game = GameContext.Open(f.Game);
+        var world = game.LoadOrder.PriorityOrder.Worldspace().WinningOverrides().Single(w => w.EditorID == "FixtureWorld");
+        var source = new TerrainSource(game, game.BuildAssets(_ => true), world, new("FixtureWorld", new(-4,-4,4,4,4)),
+            true, default, fillUncoveredLand: fill).Fork();
+        Assert.Equal(expected, source.Height(-6144, -2048)); // Exterior CELL with no LAND
+        Assert.Equal(expected, source.Height(-4096, -2048)); // Edge shared with baked-only land
+        Assert.Equal(expected, source.Height(-4096, 0));     // North-east corner of the empty CELL
+        Assert.Equal(-4684f, source.Height(-2048, -2048));   // Unrecorded cell with existing BTR
+        Assert.Equal(0f, source.Height(-8192, -2048));       // Shared vertex supplied by authored LAND
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BakedHeightsSurviveInBakedOnlyWorldsAndCellsDeclaringStrippedGeometry(bool bakedOnlyWorld)
+    {
+        using var f = new TerrainFixture(editMod: mod =>
+        {
+            foreach (var cell in Cells(mod))
+            {
+                if (bakedOnlyWorld) cell.Landscape = null;
+                else if (cell.Grid!.Point.X == -2 && cell.Grid.Point.Y == -1)
+                {
+                    cell.Landscape!.Flags = Landscape.Flag.VertexNormalsHeightMap | Landscape.Flag.Layers;
+                    cell.Landscape.VertexHeightMap = null;
+                }
+            }
+        });
+        var tile = TerrainTileBuilder.Build(new("FixtureWorld", LodLevel.Lod4, -4, -4), (_, _) => 300, (_, _) => null);
+        TextureFixture.Put(f.Textures.Data, @"meshes\terrain\FixtureWorld\FixtureWorld.4.-4.-4.btr", tile.Bytes);
+        using var game = GameContext.Open(f.Game);
+        var world = game.LoadOrder.PriorityOrder.Worldspace().WinningOverrides().Single();
+        var source = new TerrainSource(game, game.BuildAssets(_ => true), world, new("FixtureWorld", new(-4,-4,4,4,4)),
+            true, default, fillUncoveredLand: true);
+        Assert.Equal(300f, source.Height(-6144, -2048));
+    }
+
+    [Theory]
+    [InlineData(10240, -3812, -2048)] // Western endpoints inside the painted cell
+    [InlineData(8192, -3000, -3000)]  // Western endpoints shared with authored LAND at height zero
+    public void CorrectsOnlyEmptyCellEndpointsOfBakedTriangles(int west, int westHeight, int eastHeight)
+    {
+        using var f = new TerrainFixture(missingCell: true, editMod: mod =>
+        {
+            var paint = Cells(mod).Single(c => c.Grid!.Point.X == -2 && c.Grid.Point.Y == -1).Landscape!;
+            paint.Flags = Landscape.Flag.Layers;
+            paint.VertexHeightMap = null;
+        });
+        // These long triangles cross the cell boundary at local X=12288.
+        var part = TextureFixture.Card("land", Dirt) with
+        {
+            Positions = [new(west, 13000, westHeight), new(14336, 13000, eastHeight), new(west, 15000, westHeight), new(14336, 15000, eastHeight)]
+        };
+        TextureFixture.Put(f.Textures.Data, @"meshes\terrain\FixtureWorld\FixtureWorld.4.-4.-4.btr",
+            PenguLOD.Meshes.Authoring.LodNifWriter.Write("land", [part]));
+        using var game = GameContext.Open(f.Game);
+        var world = game.LoadOrder.PriorityOrder.Worldspace().WinningOverrides().Single();
+        var source = new TerrainSource(game, game.BuildAssets(_ => true), world, new("FixtureWorld", new(-4,-4,4,4,4)),
+            true, default, fillUncoveredLand: true);
+        Assert.Equal(-2048f, source.Height(-6144, -2048));
+        Assert.Equal((float)eastHeight, source.Height(-3072, -2048));
+    }
 
     [Theory]
     [InlineData(0, -2048, true)]
