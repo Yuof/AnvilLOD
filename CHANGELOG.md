@@ -2,6 +2,17 @@
 
 Versions follow SemVer. Alpha and beta versions are pre-releases.
 
+## [0.6.0-beta.15] - 2026-12-01
+
+Regenerate terrain and object LOD to apply the terrain, cutout and worldspace fixes.
+
+- Fixed solid squares on cutout object LOD, including snow on the Forgotten Vale lake.
+- Fixed a load-order scan stopping on unreadable quest script data. The log identifies the affected quest and plugin.
+- Fixed stale baked terrain creating trenches and rectangular colour changes around exterior cells with missing heights or texture-only landscape records.
+- Fixed incremental generation reusing stale outputs after changes to shaders, terrain inputs or seasonal settings.
+- Fixed worldspace ownership, exterior bounds and split occlusion plugin cleanup.
+- Added near-tree placement counts, measured LOD4 tree triangles and verified output counts to desktop build results.
+
 ## [0.6.0-beta.14] - 2026-11-25
 
 Regenerate object LOD and update the PenguLOD SKSE plugin.
