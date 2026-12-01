@@ -18,6 +18,9 @@ public sealed class BuildManifest
     /// <summary>Tree LOD: worldspace → fingerprint of its trees, billboards and the vanilla blocks it overrides.</summary>
     public Dictionary<string, string> Trees { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>SHA-256 of every tree block, list and atlas owned by each worldspace and season.</summary>
+    public Dictionary<string, Dictionary<string, string>> TreeFiles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
 
     public static BuildManifest LoadOrEmpty(string outputFolder)
@@ -30,8 +33,16 @@ public sealed class BuildManifest
             // Deserialisation creates ordinal dictionaries; block and worldspace keys compare case-insensitively.
             m.Quads = new(m.Quads ?? [], StringComparer.OrdinalIgnoreCase);
             m.Trees = new(m.Trees ?? [], StringComparer.OrdinalIgnoreCase);
-            // Rebuild everything if the algorithm changed.
-            return m.AlgorithmVersion == QuadHasher.AlgorithmVersion ? m : new BuildManifest();
+            m.TreeFiles = new(m.TreeFiles ?? [], StringComparer.OrdinalIgnoreCase);
+            // Keep ownership across upgrades so removed blocks and seasonal files can still be cleaned up.
+            if (m.AlgorithmVersion != QuadHasher.AlgorithmVersion)
+            {
+                foreach (var key in m.Quads.Keys.ToArray()) m.Quads[key] = "";
+                foreach (var key in m.Trees.Keys.ToArray()) m.Trees[key] = "";
+                m.TreeFiles.Clear();
+                m.AlgorithmVersion = QuadHasher.AlgorithmVersion;
+            }
+            return m;
         }
         catch (JsonException)
         {

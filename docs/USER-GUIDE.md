@@ -104,7 +104,8 @@ left in place until a stage completes.
 2. Order the mods so that the texture output wins conflicts with the source textures, and
    the object LOD output wins conflicts with the texture output.
 3. Enable the generated plugins. Which plugins are written depends on your settings and
-   load order, and the run summary lists them. Put `Occlusion.esp` last.
+   load order, and the run summary lists them. Load the occlusion files last, starting with
+   `Occlusion.esp` and then any numbered fragments in the order shown in the log.
 4. For dynamic LOD and the in-game quality controls, install the PenguLOD SKSE plugin from
    the same release and pick your Skyrim version in its installer.
 

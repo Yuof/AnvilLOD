@@ -16,7 +16,7 @@ namespace PenguLOD.Core.Incremental;
 public static class QuadHasher
 {
     /// <summary>Bump when the output format/algorithm changes so every block rebuilds once.</summary>
-    public const int AlgorithmVersion = 15; // resolved atlas/material transform stamps for incremental reuse
+    public const int AlgorithmVersion = 16; // canonical billboard paths and independent water culling
 
     public static string Hash(
         QuadKey quad,

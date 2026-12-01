@@ -2,6 +2,7 @@ using System.Diagnostics;
 using PenguLOD.Core.Occlusion;
 using PenguLOD.Core.Pipeline;
 using PenguLOD.Core.World;
+using Mutagen.Bethesda;
 using Mutagen.Bethesda.Plugins;
 using Mutagen.Bethesda.Plugins.Binary.Parameters;
 using Mutagen.Bethesda.Plugins.Cache;
@@ -22,7 +23,7 @@ public static class OcclusionStage
     public const string FileName = "Occlusion.esp";
 
     public sealed record Result(string? Path, int Worldspaces, int Cells, int Objects, int Trees, TimeSpan Elapsed, IReadOnlyList<string> Skipped,
-        BoundsFixStage.Result? Bounds = null);
+        BoundsFixStage.Result? Bounds = null, IReadOnlyList<string>? Files = null);
 
     /// <summary>Worldspaces whose LOD grid is smaller than this (cells per side) are left alone, like xLODGen does.</summary>
     public const int MinStride = 128;
@@ -37,29 +38,28 @@ public static class OcclusionStage
         rules ??= OcclusionWorldRules.For(settings.Mode);
         var skipped = new List<string>();
         var children = UndersidePluginWriter.ChildWorldspaces(game);
-        var worldspaces = game.LoadOrder.PriorityOrder.Worldspace().WinningOverrides()
-            .Where(w => w.EditorID is not null)
-            .ToDictionary(w => w.EditorID!, w => w, StringComparer.OrdinalIgnoreCase);
+        bool allowEsl = game.Release != Mutagen.Bethesda.GameRelease.SkyrimVR || assets.Exists("skse\\plugins\\skyrimvresl.dll");
+        var mod = new SkyrimMod(ModKey.FromNameAndExtension(FileName), SkyrimRelease.SkyrimSE) { IsSmallMaster = allowEsl };
+        mod.ModHeader.Stats.NextFormID = 0x800;
+        // An Occlusion.esp from an earlier xLODGen, DynDOLOD or PenguLOD run would otherwise be the winning override:
+        // exclude it before reading winning worldspaces, regions and exterior cells.
+        var sourceOrder = game.LoadOrder.PriorityOrder.Where(l => !SplitPluginWriter.IsOcclusion(l.ModKey.FileName.String)).ToList();
+        var worldspaces = WorldspaceNames.Read(game, warn, excludeOcclusion: true);
         // Child worldspaces that draw their parent's LOD (the walled cities) look at the same distant blocks as the parent's cell at
         // the same coordinates, so they get that cell's data, as DynDOLOD gives them.
+        var winningWorldspaces = worldspaces.Values.ToDictionary(w => w.FormKey);
         var names = worldspaces.Values.ToDictionary(w => w.FormKey, w => w.EditorID!);
         var lodChildren = worldspaces.Values
             .Where(w => w.Parent is { } p && p.Flags.HasFlag(WorldspaceParent.Flag.UseLodData) && names.ContainsKey(p.Worldspace.FormKey))
             .ToLookup(w => names[w.Parent!.Worldspace.FormKey], w => w.EditorID!, StringComparer.OrdinalIgnoreCase);
-        var borderRegions = game.LoadOrder.PriorityOrder.Region().WinningOverrides()
+        var borderRegions = sourceOrder.Region().WinningOverrides()
             .Where(r => r.MajorFlags.HasFlag(Region.MajorFlag.BorderRegion)).Select(r => r.FormKey).ToHashSet();
 
-        // The winning exterior cells of each worldspace. An Occlusion.esp from an earlier xLODGen, DynDOLOD or PenguLOD run would otherwise
-        // be the winning override: its stale cell data would be copied forward over later cell edits by other mods, and every cell it
-        // holds would count as one that already has occlusion data.
-        bool allowEsl = game.Release != Mutagen.Bethesda.GameRelease.SkyrimVR || assets.Exists("skse\\plugins\\skyrimvresl.dll");
-        var mod = new SkyrimMod(ModKey.FromNameAndExtension(FileName), SkyrimRelease.SkyrimSE) { IsSmallMaster = allowEsl };
-        mod.ModHeader.Stats.NextFormID = 0x800;
         var cellsOf = new Dictionary<string, List<IModContext<ISkyrimMod, ISkyrimModGetter, ICell, ICellGetter>>>(StringComparer.OrdinalIgnoreCase);
-        foreach (var ctx in game.LoadOrder.PriorityOrder.Where(l => l.ModKey != mod.ModKey).Cell().WinningContextOverrides(game.LinkCache))
+        foreach (var ctx in sourceOrder.Cell().WinningContextOverrides(game.LinkCache))
         {
             if (ctx.Record.Grid is null) continue;
-            if (!ctx.TryGetParentSimpleContext<IWorldspaceGetter>(out var wsCtx) || wsCtx.Record.EditorID is not { } name) continue;
+            if (!ctx.TryGetParentSimpleContext<IWorldspaceGetter>(out var wsCtx) || !names.TryGetValue(wsCtx.Record.FormKey, out var name)) continue;
             // The worldspace's persistent cell holds persistent references; it is not a place. It carries the coordinates of
             // cell (0, 0) and would get that cell's data, and the plugin would override a record it has no reason to touch.
             if ((ctx.Record.MajorRecordFlagsRaw & PersistentFlag) != 0 || wsCtx.Record.TopCell?.FormKey == ctx.Record.FormKey) continue;
@@ -69,9 +69,6 @@ public static class OcclusionStage
 
         var boundsCache = new Dictionary<string, (System.Numerics.Vector3 Min, System.Numerics.Vector3 Max)?>(StringComparer.OrdinalIgnoreCase);
         var meshCache = new Dictionary<string, PenguLOD.Meshes.LodMesh?>(StringComparer.OrdinalIgnoreCase);
-        var activeMasters = new HashSet<ModKey>();
-        int overMasterCells = 0;
-        var overMasterPlugins = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
         int worlds = 0, cellsTotal = 0, objectsTotal = 0, treesTotal = 0;
 
         foreach (var (ws, grid) in grids.OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase))
@@ -175,27 +172,17 @@ public static class OcclusionStage
             var data = calc.ComputeMany(compute, new Progress<int>(n => { if (n - last >= 2000) { last = n; progress?.Report($"Occlusion {ws}: {n:N0} of {compute.Count:N0} cells"); } }), ct);
 
             int written = 0;
-            var wsMastersCache = new Dictionary<(ModKey Mod, FormKey Form), HashSet<ModKey>>();
+            var worldHeaderMask = new Worldspace.TranslationMask(defaultOn: true) { TopCell = false, SubCells = false };
             foreach (var ctx in own.Where(c => todo.Contains((c.Record.Grid!.Point.X, c.Record.Grid.Point.Y))).Concat(childCells))
             {
                 var g = ctx.Record.Grid!;
                 if (!data.TryGetValue((g.Point.X, g.Point.Y), out var tvdt)) continue;
-                var cellMasters = BoundsFixStage.Masters(ctx.Record, mod.ModKey);
-                if (ctx.TryGetParentSimpleContext<IWorldspaceGetter>(out var cellWsCtx))
-                {
-                    var wsKey = (cellWsCtx.ModKey, cellWsCtx.Record.FormKey);
-                    if (!wsMastersCache.TryGetValue(wsKey, out var wsMasters))
-                        wsMastersCache[wsKey] = wsMasters = BoundsFixStage.Masters(cellWsCtx.Record, mod.ModKey);
-                    cellMasters.UnionWith(wsMasters);
-                }
-                var addedMasters = cellMasters.Where(m => !activeMasters.Contains(m)).ToList();
-                if (activeMasters.Count + addedMasters.Count > BoundsFixStage.MaxMasters)
-                {
-                    overMasterCells++;
-                    overMasterPlugins.Add(ctx.ModKey.FileName.String);
-                    continue;
-                }
-                foreach (var m in addedMasters) activeMasters.Add(m);
+                var winningWs = ctx.TryGetParentSimpleContext<IWorldspaceGetter>(out var cellWsCtx)
+                    ? winningWorldspaces.GetValueOrDefault(cellWsCtx.Record.FormKey) ?? cellWsCtx.Record : null;
+                // Seed the winning WRLD header before adding the cell, so Mutagen does not copy a stale WRLD header
+                // (e.g. vanilla water defaults instead of Water for ENB's) from the cell's own plugin.
+                if (winningWs is not null && !mod.Worldspaces.ContainsKey(winningWs.FormKey))
+                    mod.Worldspaces.Add(winningWs.DeepCopy(worldHeaderMask));
                 var cell = ctx.GetOrAddAsOverride(mod);
                 // Keep loaded-cell MaxHeightData computed strictly from bare LAND (never raised by mountain meshes) so caves/arches inside cells aren't culled.
                 if (cell.MaxHeightData is null)
@@ -213,36 +200,16 @@ public static class OcclusionStage
             worlds++; cellsTotal += written; objectsTotal += objects; treesTotal += treeCount;
         }
 
-        if (overMasterCells > 0)
-            warn($"Occlusion: {overMasterCells:N0} exterior cells were left without new occlusion overrides because their winning plugins would take {FileName} over {BoundsFixStage.MaxMasters} masters. Plugins: {string.Join(", ", overMasterPlugins.Take(12))}"
-                 + (overMasterPlugins.Count > 12 ? $" and {overMasterPlugins.Count - 12} more." : "."));
-
-        // Statics with empty bounds are culled by the occlusion data in loaded cells (Base Object Swapper replacements, hand-made statics).
-        BoundsFixStage.Result? bounds = null;
-        if (cellsTotal > 0)
-        {
-            bounds = BoundsFixStage.Run(game, assets, mod, outdoorBases, progress, ct);
-            if (bounds.OverMasterLimit > 0)
-                warn($"Occlusion: {bounds.OverMasterLimit:N0} statics with empty bounds were not given bounds, because their plugins would take {FileName} over "
-                     + $"{BoundsFixStage.MaxMasters} masters. They may not show in loaded cells while {FileName} is active. Plugins: {string.Join(", ", bounds.LeftOutPlugins!.Take(12))}"
-                     + (bounds.LeftOutPlugins!.Count > 12 ? $" and {bounds.LeftOutPlugins.Count - 12} more." : "."));
-        }
-
         if (cellsTotal == 0)
         {
             warn("Occlusion: no worldspace was big enough or had landscape, so no Occlusion.esp was made.");
             return new Result(null, 0, 0, 0, 0, sw.Elapsed, skipped);
         }
-        Directory.CreateDirectory(folder);
+        var bounds = BoundsFixStage.Run(game, assets, mod, outdoorBases, progress, ct);
         var path = System.IO.Path.Combine(folder, FileName);
-        var order = game.LoadOrder.ListedOrder.Select(l => l.ModKey).Where(k => k != mod.ModKey).ToList();
-        mod.WriteToBinary(path, new BinaryWriteParameters
-        {
-            ModKey = ModKeyOption.CorrectToPath,
-            MastersListOrdering = new MastersListOrderingByLoadOrder(order),
-            RecordCount = RecordCountOption.Iterate,
-        });
-        return new Result(path, worlds, cellsTotal, objectsTotal, treesTotal, sw.Elapsed, skipped, bounds);
+        var order = game.LoadOrder.ListedOrder.Select(l => l.ModKey).Where(k => !SplitPluginWriter.IsOcclusion(k.FileName.String));
+        var files = SplitPluginWriter.Write(mod, path, order);
+        return new Result(path, worlds, cellsTotal, objectsTotal, treesTotal, sw.Elapsed, skipped, bounds, files);
     }
 
     /// <summary>World-axis bounds relative to the reference origin after applying 3D rotation and scale.</summary>
@@ -374,8 +341,7 @@ public static class OcclusionStage
     {
         var boundsCache = new Dictionary<string, (System.Numerics.Vector3 Min, System.Numerics.Vector3 Max)?>(StringComparer.OrdinalIgnoreCase);
         var meshCache = new Dictionary<string, PenguLOD.Meshes.LodMesh?>(StringComparer.OrdinalIgnoreCase);
-        var worldspaces = game.LoadOrder.PriorityOrder.Worldspace().WinningOverrides()
-            .Where(w => w.EditorID is not null).ToDictionary(w => w.EditorID!, w => w, StringComparer.OrdinalIgnoreCase);
+        var worldspaces = WorldspaceNames.Read(game, warn, excludeOcclusion: true);
         int exported = 0;
 
         foreach (var (ws, _) in grids.OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase))

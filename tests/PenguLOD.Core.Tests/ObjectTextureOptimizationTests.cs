@@ -163,4 +163,29 @@ public class ObjectTextureOptimizationTests
             offset += length; size /= 2;
         }
     }
+
+    [Fact]
+    public void OptimizedObjectTexturesPreserveCutoutCoverageAndAlphaWeightedRgbWithoutAlphaProperty()
+    {
+        using var f = new TextureFixture();
+        // Transparent texels are black (0,0,0,0); opaque half is bright (200,200,200,255).
+        // With cutout detection, downsampling uses alpha-weighted Color and preserves 50% coverage at cutoff 128.
+        TextureFixture.Put(f.Data, @"textures\cutout.dds", Raw(256, 256, (x, _) => x < 128 ? ((byte)0, (byte)0, (byte)0, (byte)0) : ((byte)200, (byte)200, (byte)200, (byte)255)));
+        TextureFixture.Put(f.Data, @"textures\gloss.dds", Raw(256, 256, (x, _) => (90, 90, 90, (byte)(x < 128 ? 90 : 160))));
+        using var game = GameContext.Open(f.Game); var assets = game.BuildAssets(_ => true);
+        var mesh = new LodMesh { Path = "fixture", Parts = [TextureFixture.Card("cutout", @"textures\cutout.dds"), TextureFixture.Card("gloss", @"textures\gloss.dds")] };
+        var result = ObjectTextureOptimizationStage.Build([mesh], assets, f.Output, 128);
+        var mapped = result.Transform(mesh);
+
+        var cutoutBytes = File.ReadAllBytes(GamePath.ToFileSystemPath(f.Output, mapped.Parts[0].Material.Textures[0]));
+        var cutoutImg = TextureImages.Decode(cutoutBytes);
+        int visible = Enumerable.Range(0, cutoutImg.Pixels.Length / 4).Count(i => cutoutImg.Pixels[i * 4 + 3] >= 128);
+        Assert.InRange(visible / (double)(cutoutImg.Pixels.Length / 4), 0.45, 0.55);
+        Assert.True(cutoutImg.Pixels[3] < 16);
+
+        // Gloss texture is treated as OpaqueColor (no coverage cutoff distortion).
+        var glossBytes = File.ReadAllBytes(GamePath.ToFileSystemPath(f.Output, mapped.Parts[1].Material.Textures[0]));
+        var glossImg = TextureImages.Decode(glossBytes);
+        Assert.InRange(glossImg.Pixels[3], 80, 100);
+    }
 }

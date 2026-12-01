@@ -67,6 +67,38 @@ public class OpaqueLodTests
     }
 
     [Fact]
+    public void Bc3_counts_only_selected_alpha_values_inside_the_image()
+    {
+        var dds = Dxt5(255, 0);
+        Assert.False(DdsAlpha.NeedsOpaqueCopy(dds));
+        Assert.False(DdsAlpha.IsTranslucent(dds));
+
+        dds = Dxt5(255, 255);
+        BitConverter.GetBytes(1).CopyTo(dds, 12);
+        BitConverter.GetBytes(1).CopyTo(dds, 16);
+        dds[130] = 6 << 3; // second texel uses the explicit zero, outside the one-pixel image
+        Assert.False(DdsAlpha.IsTranslucent(dds));
+        dds[130] |= 6;
+        Assert.True(DdsAlpha.IsCutout(dds));
+    }
+
+    [Fact]
+    public void Bc7_alpha_inspection_does_not_allocate_a_full_decoded_surface()
+    {
+        const int size = 1024;
+        var blocks = new byte[size * size];
+        for (int i = 0; i < blocks.Length; i += 16) blocks[i] = 1; // mode 0 has opaque alpha
+        using var stream = new MemoryStream();
+        DdsFile.WriteBc7(stream, size, size, [blocks]);
+        var file = stream.ToArray();
+        long allocated = GC.GetAllocatedBytesForCurrentThread();
+        bool copy = DdsAlpha.NeedsOpaqueCopy(file);
+        allocated = GC.GetAllocatedBytesForCurrentThread() - allocated;
+        Assert.False(copy);
+        Assert.True(allocated < size * size, $"Allocated {allocated} bytes inspecting alpha.");
+    }
+
+    [Fact]
     public void A_translucent_texture_maps_to_a_copy_in_our_own_folder()
     {
         var opaque = new OpaqueLodTextures(new Files("textures\\dungeons\\ships\\shipwoodside01.dds"), DdsAlpha.IsTranslucent);

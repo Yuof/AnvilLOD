@@ -102,9 +102,10 @@ public static class TerrainGeneration
         string defaultNormal = TerrainDefaultTexture.Resolve(request.Game, game.DataFolder, normal: true);
         progress?.Report("Default landscape diffuse: " + defaultDiffuse);
         var wanted=request.Worldspaces is {Count:>0}?new HashSet<string>(request.Worldspaces,StringComparer.OrdinalIgnoreCase):null;
-        var worlds=game.LoadOrder.PriorityOrder.Worldspace().WinningOverrides().Where(w=>!w.IsDeleted && w.EditorID is {} id && (wanted is null||wanted.Contains(id))).ToArray();
+
         var owned = new OutputSnapshot();
         var reports=new List<TerrainWorldResult>();var tiles=new List<TerrainTileResult>();var warnings=new List<string>(game.Warnings);
+        var worlds=WorldspaceNames.Read(game, Warn).Values.Where(w=>!w.IsDeleted && w.EditorID is {} id && (wanted is null||wanted.Contains(id))).ToArray();
         // Every missing input is found before the first tile, so one run reports them all.
         progress?.Report("Checking landscape textures and terrain coverage...");
         var inputIssues=TerrainInputs.Check(game,assets,request,ct);

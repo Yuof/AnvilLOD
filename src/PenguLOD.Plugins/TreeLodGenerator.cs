@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using PenguLOD.Core.Incremental;
 using PenguLOD.Core.Lod;
+using PenguLOD.Core.Pipeline;
 using PenguLOD.Core.World;
 using PenguLOD.Textures;
 
@@ -55,6 +56,26 @@ public static class TreeLodGenerator
         {
             ct.ThrowIfCancellationRequested();
             string manifestKey = ws + (season is null ? "" : "." + season);
+            var outputs = new Dictionary<string, string>(StringComparer.Ordinal);
+            void WriteTreeFile(string path, byte[] bytes)
+            {
+                Write(path, bytes);
+                outputs.Add(Path.GetRelativePath(outputFolder, path).Replace(Path.DirectorySeparatorChar, '/'),
+                    WrittenOutputHashes.RecordAndHash(path, bytes));
+            }
+            bool Verified(string hash)
+            {
+                if (!manifest.Trees.TryGetValue(manifestKey, out var old) || old != hash ||
+                    !manifest.TreeFiles.TryGetValue(manifestKey, out var files)) return false;
+                foreach (var (relative, expected) in files)
+                {
+                    var path = OutputSnapshot.Resolve(outputFolder, relative);
+                    if (!File.Exists(path)) return false;
+                    if (!WrittenOutputHashes.TryGet(path, out var actual)) actual = OutputSnapshot.HashFile(path, ct);
+                    if (actual != expected) return false;
+                }
+                return true;
+            }
             var list = byWs.TryGetValue(ws, out var l)
                 ? l.Where(t => grid.IsInsideGrid(t.Cell)).OrderBy(t => t.FormKey, StringComparer.Ordinal).ToList()
                 : [];
@@ -71,13 +92,12 @@ public static class TreeLodGenerator
                         .Select(p => Seasonal(BlockName(ws, GamePath.GetFileName(p))))
                         .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
                     var emptyHash = "empty v" + Version + "|" + string.Join("|", vanillaBlocks.Order(StringComparer.OrdinalIgnoreCase));
-                    if (!manifest.Trees.TryGetValue(manifestKey, out var prev) || prev != emptyHash
-                        || vanillaBlocks.Any(n => !File.Exists(Path.Combine(treeFolder, n))))
+                    if (!Verified(emptyHash))
                     {
                         var keepEmpty = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                         foreach (var name in vanillaBlocks)
                         {
-                            Write(Path.Combine(treeFolder, name), TreeLodFiles.EmptyBlock());
+                            WriteTreeFile(Path.Combine(treeFolder, name), TreeLodFiles.EmptyBlock());
                             keepEmpty.Add(name);
                         }
                         empty += vanillaBlocks.Count;
@@ -88,6 +108,7 @@ public static class TreeLodGenerator
                             try { if (File.Exists(f)) { File.Delete(f); deleted++; } } catch (IOException) { } catch (UnauthorizedAccessException) { }
                         }
                         manifest.Trees[manifestKey] = emptyHash;
+                        manifest.TreeFiles[manifestKey] = outputs;
                         written++;
                         progress?.Report($"Tree LOD {ws}: all trees are in object LOD; {vanillaBlocks.Count:N0} vanilla tree LOD blocks emptied");
                     }
@@ -95,6 +116,7 @@ public static class TreeLodGenerator
                     continue;
                 }
                 // Nothing to do; clean up what an earlier build wrote for this worldspace.
+                manifest.TreeFiles.Remove(manifestKey);
                 if (manifest.Trees.Remove(manifestKey))
                     deleted += DeleteOurFiles(outputFolder, ws, keep: null, season);
                 continue;
@@ -109,7 +131,7 @@ public static class TreeLodGenerator
             var hash = Hash(list, foreignBlocks, assets, brightness);
             var listFile = BuildManifest.FullPath(outputFolder, Seasonal(TreeLodFiles.ListPath(ws)));
             var atlasFile = BuildManifest.FullPath(outputFolder, Seasonal(TreeLodFiles.AtlasPath(ws)));
-            if (manifest.Trees.TryGetValue(manifestKey, out var old) && old == hash && File.Exists(listFile) && File.Exists(atlasFile))
+            if (Verified(hash))
             {
                 unchanged++;
                 continue;
@@ -171,13 +193,13 @@ public static class TreeLodGenerator
             }
 
             // Write everything.
-            Write(listFile, TreeLodFiles.WriteList(typeList));
-            Write(atlasFile, atlas.Dds);
+            WriteTreeFile(listFile, TreeLodFiles.WriteList(typeList));
+            WriteTreeFile(atlasFile, atlas.Dds);
             var keep = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var ((x, y), inst) in perBlock)
             {
                 var rel = Seasonal(TreeLodFiles.BlockPath(ws, x, y));
-                Write(BuildManifest.FullPath(outputFolder, rel), TreeLodFiles.WriteBlock(inst));
+                WriteTreeFile(BuildManifest.FullPath(outputFolder, rel), TreeLodFiles.WriteBlock(inst));
                 keep.Add(GamePath.GetFileName(rel));
                 blocks++;
             }
@@ -185,7 +207,7 @@ public static class TreeLodGenerator
             foreach (var name in foreignBlocks)
             {
                 if (keep.Contains(name)) continue;
-                Write(Path.Combine(treeFolder, name), TreeLodFiles.EmptyBlock());
+                WriteTreeFile(Path.Combine(treeFolder, name), TreeLodFiles.EmptyBlock());
                 keep.Add(name);
                 emptyHere++;
             }
@@ -193,6 +215,7 @@ public static class TreeLodGenerator
             deleted += DeleteOurFiles(outputFolder, ws, keep, season);
 
             manifest.Trees[manifestKey] = hash;
+            manifest.TreeFiles[manifestKey] = outputs;
             written++;
             types += typeList.Count;
             instances += placed;
@@ -229,6 +252,7 @@ public static class TreeLodGenerator
             if (active.Contains(season)) continue;
             DeleteOurFiles(output,world,null,season);
             manifest.Trees.Remove(world + "." + season);
+            manifest.TreeFiles.Remove(world + "." + season);
         }
     }
 

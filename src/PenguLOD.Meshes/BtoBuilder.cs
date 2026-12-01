@@ -54,13 +54,13 @@ public static class BtoBuilder
     /// Drops triangles that are completely buried: every corner, edge midpoint and the centre must be at least
     /// <see cref="Margin"/> below the terrain. Points over cells without terrain data always keep the triangle.
     /// </summary>
-    public sealed class TerrainTest(Func<float, float, float?> heightAt, float margin, Func<float, float, float?>? waterAt = null)
+    public sealed class TerrainTest(Func<float, float, float?>? heightAt, float margin, Func<float, float, float?>? waterAt = null)
     {
         public float Margin { get; } = margin;
 
         /// <summary>Buried under the terrain, or (when water heights are given) entirely below the water surface, as DynDOLOD drops both.</summary>
         public bool Buried(Vector3 a, Vector3 b, Vector3 c) =>
-            AllBelow(a, b, c, heightAt) || (waterAt is not null && AllBelow(a, b, c, waterAt));
+            (heightAt is not null && AllBelow(a, b, c, heightAt)) || (waterAt is not null && AllBelow(a, b, c, waterAt));
 
         private bool AllBelow(Vector3 a, Vector3 b, Vector3 c, Func<float, float, float?> surface) =>
             Below(a, surface) && Below(b, surface) && Below(c, surface)

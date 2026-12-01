@@ -97,7 +97,7 @@ public static class GenerationPipeline
         TerrainGenerationResult? terrainResult = null; DiagnosticReport? diagnostics = null;
         ScanSummary? summary = null; LodStageReceipt? receipt = null;
         string? active = null, error = null; IReadOnlyList<SeasonalOutputCoverage>? seasonalOutput = null;
-        string Fingerprint<T>(T value, params string?[] extra) => "PenguLOD-output-v1|" + inputs.Fingerprint + (value is GrassGenerationRequest ? "" : "|compute:" + request.TextureCompute) + "|" + JsonSerializer.Serialize(value)
+        string Fingerprint<T>(T value, params string?[] extra) => (value is GrassGenerationRequest ? "PenguLOD-output-v1|" : "PenguLOD-output-v2:" + typeof(T).Name + "|") + inputs.Fingerprint + (value is GrassGenerationRequest ? "" : "|compute:" + request.TextureCompute) + "|" + JsonSerializer.Serialize(value)
             + "|" + PipelineInputs.ExternalFingerprint(extra, request.VerifySourceContents, ct);
         try
         {
@@ -156,6 +156,11 @@ public static class GenerationPipeline
                 {
                     // The engine verifies generated inputs before writing to the isolated destination.
                     using var staged = new StagedOutput(lod.OutputFolder!, !lod.CleanOutput, progress, ct, deferLodBlocks: true, previousHashes: previousLodHashes);
+                    // Rebuild the generated plugin family as a set, including when the new run yields zero cells.
+                    // Restrict removal to the private payload and files owned by the previous publication.
+                    if (previousLodHashes is not null)
+                        foreach (var relative in previousLodHashes.Files.Keys.Where(SplitPluginWriter.IsOcclusion))
+                            File.Delete(OutputSnapshot.Resolve(staged.Payload, relative));
                     var clock = Stopwatch.StartNew();
                     try { summary = ScanPipeline.Run(lod with { OutputFolder = staged.Payload }, progress, ct, staged); }
                     finally

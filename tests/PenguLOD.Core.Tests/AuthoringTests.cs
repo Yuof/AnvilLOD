@@ -10,7 +10,7 @@ public class AuthoringTests
 {
     private static readonly LodMaterial Mat = new(["textures\\a.dds", "", "", "", "", "", "", "", ""], 0x80000300u, 5u, 3, false, 0, 0, Vector3.Zero, 1f);
 
-    private static LodMeshPart Grid(int n, float size, Func<float, float, float>? height = null)
+    internal static LodMeshPart Grid(int n, float size, Func<float, float, float>? height = null)
     {
         var pos = new List<Vector3>(); var uv = new List<Vector2>(); var tris = new List<ushort>();
         for (int y = 0; y <= n; y++)

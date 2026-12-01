@@ -25,7 +25,10 @@ public static class SeasonalLod
         GameContext game, IAssetSource assets, Func<string, IEnumerable<string>> enumerate, LodMeshResolver resolver,
         IReadOnlyDictionary<QuadKey, IReadOnlyList<LodReference>> quads, LodGenerator generator, string outputFolder,
         IProgress<string>? progress, CancellationToken ct, GrassLodSource? grass = null, IReadOnlyList<TreeReference>? trees = null, Tree3DSource? tree3d = null, Tree3DSettings? treeSettings = null, IDictionary<string,TextureVariant>? textureVariants = null,
-        bool strict = false, Action<string>? warn = null, IReadOnlySet<string>? only = null)
+        bool strict = false, Action<string>? warn = null, IReadOnlySet<string>? only = null,
+        IReadOnlyDictionary<string, Dictionary<FormKey, FormKey>>? objectSwaps = null,
+        IReadOnlyList<LodReference>? seasonalReferences = null, IReadOnlyDictionary<string, LodGrid>? grids = null,
+        IReadOnlyCollection<QuadKey>? selectedScopes = null)
     {
         var messages = new List<string>();
         var reportedAlternates = new HashSet<(FormKey, string)>();
@@ -33,7 +36,8 @@ public static class SeasonalLod
         // MainFormSwap first, then the other INIs in case-sensitive name order; later files win, as in Seasons of Skyrim.
         var files = SeasonSwaps.LoadOrder(enumerate("seasons\\")
             .Where(p => p.EndsWith(".ini", StringComparison.Ordinal) && SeasonSwaps.SeasonOf(GamePath.GetFileName(p)) is not null), index.FileNameOf).ToList();
-        var scopes = Scopes(quads.Keys);
+        var scopes = Scopes(selectedScopes is null ? quads.Keys : selectedScopes).ToHashSet();
+        objectSwaps ??= SeasonalAssets.Read(game, index, SeasonSwaps.ObjectSections, strict, warn, only);
         var seasonalTrees = SeasonalAssets.Read(game, index, "Trees", strict, warn, only);
         var treeLookup = (trees ?? []).GroupBy(t=>(t.Worldspace,t.FormKey)).ToDictionary(g=>g.Key,g=>g.First());
         var settings = treeSettings ?? Tree3DSettings.Off;
@@ -59,29 +63,13 @@ public static class SeasonalLod
             // Base FormKey → replacement LOD meshes (null = the swap has no object LOD: drop the reference).
             var swaps = new Dictionary<string, Replacement>(StringComparer.OrdinalIgnoreCase);
 
-            foreach (var f in seasonFiles)
-            {
-                if (!assets.TryOpen(f, out var st)) continue;
-                string text;
-                using (var r = new StreamReader(st)) text = r.ReadToEnd();
-                foreach (var s in SeasonSwaps.Parse(text))
-                {
-                    if (!SeasonSwaps.ObjectSections.Contains(s.Section)) continue;
-                    var baseKey = SeasonalCoverage.Resolve(game, s.Section, s.Base);
-                    var swapKey = SeasonalCoverage.Resolve(game, s.Section, s.Swap);
-                    if (baseKey is null || swapKey is null)
-                    {
-                        if (strict) throw new InvalidDataException($"{index.FileNameOf(f)}: unresolved [{s.Section}] seasonal object swap {SeasonalAssets.Label(s.Base)} → {SeasonalAssets.Label(s.Swap)}. Strict seasonal swaps are on: correct the INI or restore its required plugin.");
-                        warn?.Invoke($"{index.FileNameOf(f)}: unresolved [{s.Section}] swap {SeasonalAssets.Label(s.Base)} → {SeasonalAssets.Label(s.Swap)}; skipped, as in game.");
-                        continue;
-                    }
-                    // Identity entries cancel earlier swaps.
-                    if(baseKey==swapKey) {swaps.Remove(baseKey.Value.ToString());continue;}
-                    swaps[baseKey.Value.ToString()] = ReplacementFor(swapKey.Value);
-                }
-            }
+            if (objectSwaps.TryGetValue(suffix, out var mappings))
+                foreach (var (source, target) in mappings)
+                    if (source != target) swaps[source.ToString()] = ReplacementFor(target);
+
             // Which blocks change this season.
             var changed = new Dictionary<QuadKey, IReadOnlyList<LodReference>>();
+            var alreadyReplaced = new HashSet<(QuadKey, string)>();
             foreach (var (quad, refs) in quads)
             {
                 bool any = false;
@@ -104,6 +92,7 @@ public static class SeasonalLod
                     }
                     else if (swaps.TryGetValue(r.BaseFormKey, out var m))
                     {
+                        alreadyReplaced.Add((quad, r.FormKey));
                         any = true;
                         if (m.Meshes is not null) seasonal.Add(r with { BaseFormKey=m.Key.ToString(),Meshes=m.Meshes,TextureVariant=m.Variant,Shader=m.Shader });   // swap without LOD: left out
                     }
@@ -112,6 +101,25 @@ public static class SeasonalLod
                 }
                 if (any) changed[quad] = seasonal;
             }
+            // A replacement can introduce geometry at a level where its source has no mesh or even no normal block.
+            var additions = new Dictionary<QuadKey, List<LodReference>>();
+            foreach (var r in seasonalReferences ?? [])
+            {
+                if (!swaps.TryGetValue(r.BaseFormKey, out var target) || target.Meshes is null
+                    || grids is null || !grids.TryGetValue(r.Worldspace, out var grid) || !grid.IsInsideGrid(r.Cell)) continue;
+                foreach (var level in LodLevels.All)
+                {
+                    if (!scopes.Contains((grid.Worldspace, (int)level)) || target.Meshes.For(level) is null) continue;
+                    var quad = grid.QuadFor(r.Cell, level);
+                    if (!alreadyReplaced.Add((quad, r.FormKey))) continue;
+                    if (!additions.TryGetValue(quad, out var list)) additions[quad] = list = [];
+                    list.Add(r with { BaseFormKey = target.Key.ToString(), Meshes = target.Meshes, TextureVariant = target.Variant, Shader = target.Shader });
+                }
+            }
+            foreach (var (quad, extra) in additions)
+                changed[quad] = (changed.GetValueOrDefault(quad) ?? quads.GetValueOrDefault(quad) ?? [])
+                    .Concat(extra).OrderBy(r => r.FormKey, StringComparer.Ordinal).ToArray();
+
             // Nothing differs this season: without seasonal files the game uses the normal LOD, which is the same.
             if (changed.Count == 0)
             {

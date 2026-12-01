@@ -51,6 +51,7 @@ internal sealed class TerrainSource
     }
     // Per thread.
     private readonly Dictionary<(int X,int Y),float?> _fallbackVertices = [];
+    private readonly Dictionary<(QuadKey, CellCoord), bool> _emptyTextureCells = [];
     private readonly HashSet<QuadKey> _fallbackUsed = [];
     private static readonly LodLevel[] TerrainLevels = [LodLevel.Lod4,LodLevel.Lod8,LodLevel.Lod16,LodLevel.Lod32];
     /// <summary>The existing terrain tiles sampled since the last <see cref="BeginTile"/>.</summary>
@@ -68,7 +69,7 @@ internal sealed class TerrainSource
         HasLodWater = parent.HasLodWater;
     }
     /// <summary>Starts a tile: what it uses is then reported for that tile alone.</summary>
-    internal void BeginTile() { _fallbackUsed.Clear(); _materials.Reset(); }
+    internal void BeginTile() { _fallbackUsed.Clear(); _emptyTextureCells.Clear(); _materials.Reset(); }
 
     internal TerrainSource(GameContext game, AssetIndex assets, IWorldspaceGetter world, LodGrid grid, bool fallback, CancellationToken ct, IReadOnlyDictionary<FormKey,FormKey>? swaps = null, string? season = null, string defaultDiffuse = TerrainDefaultTexture.SkyrimDefault,
         string defaultNormal = TerrainDefaultTexture.SkyrimNormal, TerrainMaterialSettings? materials = null,
@@ -216,6 +217,28 @@ internal sealed class TerrainSource
             if(Height(x*4096f+ix*128,y*4096f+iy*128) is {} ground && ground<h) return h;
         return null;
     }
+    // Some vanilla terrain DDSs include empty black cells over the WRLD default plane. Check the
+    // cell interior at native resolution, away from compressed borders, before using its baked colour.
+    private bool IsEmptyBakedCell(QuadKey tile, CellCoord cell, string texture)
+    {
+        if (_emptyTextureCells.TryGetValue((tile, cell), out var empty)) return empty;
+        empty = true;
+        for (int j = 1; j <= 3 && empty; j++)
+            for (int i = 1; i <= 3 && empty; i++)
+            {
+                float x = cell.X + i * .25f, y = cell.Y + j * .25f;
+                var color = _materials.Read(texture, (x - tile.X) / (int)tile.Level, 1 - (y - tile.Y) / (int)tile.Level, 0, true, false);
+                // A BC7 block encoded from solid black may decode to one sRGB code above zero.
+                const float black = 1.01f / (255 * 12.92f);
+                if (color.X > black || color.Y > black || color.Z > black) { empty = false; break; }
+                // A triangle from an adjacent sculpted cell may clip a corner of the empty cell.
+                if (i != 2 && j != 2) continue;
+                var height = FallbackHeight(x * 4096, y * 4096);
+                empty = height is null || MathF.Abs(height.Value - _defaultLand!.Value) < .1f;
+            }
+        return _emptyTextureCells[(tile, cell)] = empty;
+    }
+
     internal Vector3 Color(float x,float y,float footprint,float repeats,float colorStrength) => Surface(x,y,footprint,repeats,colorStrength).Color;
     internal TerrainSample Surface(float x,float y,float footprint,float repeats,float colorStrength)
     {
@@ -227,6 +250,7 @@ internal sealed class TerrainSource
                 var tile=_grid.QuadFor(coord,level); string path=TerrainInputs.ExistingTexture(tile);
                 if (_season is not null && _assets.Exists(path[..^4] + "." + _season + ".dds")) path = path[..^4] + "." + _season + ".dds";
                 if(!_assets.Exists(path))continue;
+                if (_defaultLand.HasValue && !_knownCells.Contains(coord) && IsEmptyBakedCell(tile, coord, path)) break;
                 float u=(x/4096-tile.X)/(int)level, v=1-(y/4096-tile.Y)/(int)level;
                 Vector3? existingNormal = null;
                 if (_materialSettings.NormalStrength > 0 && _materials.Optional(path[..^4] + "_n.dds", "normal", out var npath))

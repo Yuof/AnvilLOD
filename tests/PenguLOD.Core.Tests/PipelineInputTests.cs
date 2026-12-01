@@ -1,3 +1,7 @@
+using Mutagen.Bethesda;
+using Mutagen.Bethesda.Skyrim;
+using PenguLOD.Core.World;
+using PenguLOD.Meshes.Authoring;
 using PenguLOD.Plugins;
 using PenguLOD.Testing;
 
@@ -16,10 +20,10 @@ public sealed class PipelineInputTests
         public string Overwrite(string relative) => Path.Combine(Folder, "overwrite", relative.Replace('\\', Path.DirectorySeparatorChar));
         public GameContextOptions Game => new(Mode: GameSourceMode.Mo2Instance, Mo2InstanceFolder: Folder);
 
-        public Instance()
+        public Instance(string? gameData = null)
         {
             Directory.CreateDirectory(Profile);
-            File.WriteAllText(Ini, $"[General]\ngamePath={Path.GetDirectoryName(_fixture.Data)}\nselected_profile=Test\n");
+            File.WriteAllText(Ini, $"[General]\ngamePath={Path.GetDirectoryName(gameData ?? _fixture.Data)}\nselected_profile=Test\n");
             File.WriteAllText(Path.Combine(Profile, "modlist.txt"), "+Animations\n+Landscape\n-Unused\n");
             File.WriteAllText(Path.Combine(Profile, "plugins.txt"), "");
             File.WriteAllText(Path.Combine(Profile, "skyrim.ini"), "[Grass]\niMinGrassSize=72\n");
@@ -37,6 +41,72 @@ public sealed class PipelineInputTests
         public string Fingerprint() => PipelineInputs.Capture(Game, [Path.Combine(_fixture.Root, "Output")], [], false).Fingerprint;
         public static void Write(string file, string text) { Directory.CreateDirectory(Path.GetDirectoryName(file)!); File.WriteAllText(file, text); }
         public void Dispose() => _fixture.Dispose();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ResumedGrassMeshesMatchCleanOutputWhenTheShaderIsInstalledOrRemoved(bool mo2)
+    {
+        using var terrain = new TerrainFixture(editMod: mod =>
+        {
+            var grass = mod.Grasses.AddNew();
+            grass.Model = new Model { File = @"grass\tuft.nif" };
+        });
+        using var instance = new Instance(terrain.Textures.Data);
+        TextureFixture.Put(terrain.Textures.Data, @"meshes\grass\tuft.nif",
+            LodNifWriter.Write("tuft", [AuthoringTests.Grid(8, 100)]));
+        var game = mo2 ? instance.Game : terrain.Game;
+        var ini = mo2 ? instance.Mod("Landscape", CsGrassLodStage.FeatureIni)
+            : GamePath.ToFileSystemPath(terrain.Textures.Data, CsGrassLodStage.FeatureIni);
+
+        string Output(string name) => Path.Combine(terrain.Root, name);
+        string[] Run(string name, bool reused = false)
+        {
+            var request = new ScanRequest(game, new(["FixtureWorld"]), Output(name), CleanOutput: false, GrassLod: false, CsGrassLod: true);
+            var result = GenerationPipeline.Run(new(Lod: request, Preflight: false), Output(name + "-cache"));
+            Assert.True(result.Success, result.Error);
+            Assert.Equal(reused, Assert.Single(result.Journal.Stages).Reused);
+            string folder = GamePath.ToFileSystemPath(Output(name), CsGrassLodStage.Folder);
+            return !Directory.Exists(folder) ? [] : Directory.GetFiles(folder, "*.nif").Order()
+                .Select(p => Path.GetFileName(p) + "=" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(p)))).ToArray();
+        }
+
+        Assert.Empty(Run("resumed"));
+        Instance.Write(ini, "[Feature]");
+        using (var context = GameContext.Open(game))
+            Assert.True(CsGrassLodStage.FeaturePresent(context.BuildAssets(path => path == CsGrassLodStage.FeatureIni)));
+        var expected = Run("clean-enabled");
+        Assert.NotEmpty(expected);
+        Assert.Equal(expected, Run("resumed"));
+        Assert.Equal(expected, Run("resumed", reused: true));
+        File.Delete(ini);
+        Assert.Empty(Run("clean-disabled"));
+        Assert.Empty(Run("resumed"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void GrassFeatureInstallationEditsAndRemovalInvalidateTheInventory(bool mo2)
+    {
+        using var instance = new Instance();
+        using var fixture = new TextureFixture();
+        var game = mo2 ? instance.Game : fixture.Game;
+        string path = mo2 ? instance.Mod("Landscape", CsGrassLodStage.FeatureIni)
+            : PenguLOD.Core.World.GamePath.ToFileSystemPath(fixture.Data, CsGrassLodStage.FeatureIni);
+        string Snapshot() => PipelineInputs.Capture(game, [], [], false).Fingerprint;
+        var before = Snapshot();
+        Instance.Write(path, "enabled=1");
+        var installed = Snapshot();
+        Assert.NotEqual(before, installed);
+        using (var context = GameContext.Open(game)) Assert.True(CsGrassLodStage.FeaturePresent(context.BuildAssets()));
+        var stamp = File.GetLastWriteTimeUtc(path);
+        File.WriteAllText(path, "enabled=0");
+        File.SetLastWriteTimeUtc(path, stamp);
+        Assert.NotEqual(installed, Snapshot());
+        File.Delete(path);
+        Assert.Equal(before, Snapshot());
     }
 
     [Fact]

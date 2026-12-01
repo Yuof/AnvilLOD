@@ -10,7 +10,7 @@ namespace PenguLOD.Plugins;
 /// <summary>Creates private object-LOD texture copies without changing geometry, UVs, shader state or source files.</summary>
 public static class ObjectTextureOptimizationStage
 {
-    public const int Version = 1;
+    public const int Version = 2; // cutouts on shapes without an alpha property keep their alpha
     public sealed record TextureResult(string Source, string Output, long SourceBytes, long OutputBytes, string Method);
     public sealed record Report(int RewrittenMaterials, int RewrittenTextures, long SourceBytes, long OutputBytes,
         IReadOnlyList<TextureResult> Textures, IReadOnlyDictionary<string, int> Retained, IReadOnlyList<string> Warnings);
@@ -38,8 +38,8 @@ public static class ObjectTextureOptimizationStage
                 string path = textures[slot]; if (path.Length == 0) continue;
                 // Atlas pages have their own resolution and isolated mip chain; never resize them again.
                 if (path.Contains(@"\pengulod\objects\", StringComparison.OrdinalIgnoreCase)) continue;
-                var channels = slot == 0 ? material.HasAlpha ? LodTextureEncoding.Channels.Color : LodTextureEncoding.Channels.OpaqueColor : slot == 1 ? LodTextureEncoding.Channels.Normal : LodTextureEncoding.Channels.Data;
-                int? cutoff = slot == 0 ? ObjectTextureAssets.AlphaCutoff(material) : null;
+                var channels = slot == 0 ? source.KeepsAlpha(material, path) ? LodTextureEncoding.Channels.Color : LodTextureEncoding.Channels.OpaqueColor : slot == 1 ? LodTextureEncoding.Channels.Normal : LodTextureEncoding.Channels.Data;
+                int? cutoff = slot == 0 ? source.CoverageCutoff(material, path) : null;
                 var key = (path.ToLowerInvariant(), channels, cutoff, ObjectTextureAssets.IsLodTexture(material));
                 if (!done.TryGetValue(key, out var mapped))
                 {

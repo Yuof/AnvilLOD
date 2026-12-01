@@ -16,7 +16,7 @@ namespace PenguLOD.Plugins;
 
 public static partial class TextureGeneration
 {
-    private sealed record Candidate(string Kind, string Plugin, IMajorRecordGetter Record);
+    private sealed record Candidate(string Kind, IMajorRecordGetter Record);
     private sealed record BillboardRule(bool? Enabled, float? Scale);
 
     private static void GenerateBillboards(TextureGenerationRequest request, GameContext game, AssetIndex assets,
@@ -47,7 +47,7 @@ public static partial class TextureGeneration
         {
             ct.ThrowIfCancellationRequested();
             if (listing.Mod is not { } mod) continue;
-            void Add(string kind, IMajorRecordGetter record) => records[record.FormKey] = new(kind, listing.ModKey.FileName.String, record);
+            void Add(string kind, IMajorRecordGetter record) => records[record.FormKey] = new(kind, record);
             if (request.Trees)
             {
                 foreach (var tree in mod.Trees) Add("Tree", tree);
@@ -84,7 +84,7 @@ public static partial class TextureGeneration
             if (!path.StartsWith("meshes\\")) path = "meshes\\" + path;
             if (request.ModelFilter.Length > 0 && !path.Contains(request.ModelFilter, StringComparison.OrdinalIgnoreCase)) continue;
             string stem = Path.GetFileNameWithoutExtension(GamePath.GetFileName(path));
-            string target = $@"textures\terrain\lodgen\{candidate.Plugin.ToLowerInvariant()}\{stem}_{record.FormKey.ID:x8}";
+            string target = $@"textures\terrain\lodgen\{record.FormKey.ModKey.FileName.String.ToLowerInvariant()}\{stem}_{record.FormKey.ID:x8}";
             var rule = rules.GetValueOrDefault(record.FormKey);
             bool isGrass = candidate.Kind == "Grass";
             float scale = rule?.Scale ?? (isGrass ? 1 : scales.GetValueOrDefault(record.FormKey, quality.UnplacedTreeScale));

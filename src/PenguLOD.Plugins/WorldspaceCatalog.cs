@@ -22,10 +22,10 @@ public static class WorldspaceCatalog
         ct.ThrowIfCancellationRequested();
         var assets = game.BuildAssets(p => p.StartsWith("lodsettings\\", StringComparison.Ordinal));
         var found = new List<WorldspaceInfo>();
-        foreach (var world in game.LoadOrder.PriorityOrder.Worldspace().WinningOverrides())
+        foreach (var world in WorldspaceNames.Read(game, warning => progress?.Report(warning)).Values)
         {
             ct.ThrowIfCancellationRequested();
-            if (world.IsDeleted || world.EditorID is not { Length: > 0 } id) continue;
+            string id = world.EditorID!;
             bool settings = assets.TryOpen(LodSettings.RelativePathFor(id), out var stream);
             int? cells = null;
             if (settings)

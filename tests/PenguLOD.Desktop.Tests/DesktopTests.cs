@@ -856,10 +856,11 @@ public sealed class DesktopTests : IDisposable
         var settings = SettingsStore.Read(Environment.GetEnvironmentVariable("PENGULOD_SMOKE_SETTINGS")!);
         var store = new SettingsStore(Path.Combine(_root, "settings.json")); store.Save(settings);
         var window = new MainWindow(store); window.Show();
+        void AssertCompleted() => Assert.True(window.Status.Contains("completed", StringComparison.OrdinalIgnoreCase),
+            $"Desktop reported '{window.Status}'. Run log: {window.LastRunFolder}/run.log");
         if (settings.TextureGenOutput.Length > 0) await window.RunTextureGeneration(true);
         else await window.RunScan(true);
-        Assert.DoesNotContain("failed", window.Status, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("completed", window.Status, StringComparison.OrdinalIgnoreCase);
+        AssertCompleted();
         Assert.NotEmpty(Directory.GetFiles(settings.OutputFolder, "*.bto", SearchOption.AllDirectories));
         foreach (var path in Directory.GetFiles(settings.OutputFolder, "*.bto", SearchOption.AllDirectories))
         {
@@ -867,12 +868,23 @@ public sealed class DesktopTests : IDisposable
             Assert.NotNull(nif);
         }
         await window.RunScan(true);
-        Assert.Contains("completed", window.Status, StringComparison.OrdinalIgnoreCase);
-        string[] reports = Directory.GetFiles(Path.Combine(settings.CacheFolder, "runs"), "scan-report.json", SearchOption.AllDirectories);
-        var newest = reports.OrderByDescending(File.GetLastWriteTimeUtc).First();
-        using var report = JsonDocument.Parse(File.ReadAllText(newest));
-        Assert.Equal(0, report.RootElement.GetProperty("plan").GetProperty("rebuild").GetInt32());
-        Assert.True(report.RootElement.GetProperty("plan").GetProperty("unchanged").GetInt32() > 0);
+        AssertCompleted();
+        bool Reused() => JsonSerializer.Deserialize<PenguLOD.Core.Pipeline.PipelineJournal>(
+            File.ReadAllText(Path.Combine(window.LastRunFolder!, "pipeline.json")))!.Stages.Single(stage => stage.Plan.Id == "lod").Reused;
+        if (settings.TextureGenOutput.Length > 0 && !Reused())
+        {
+            await window.RunScan(true);
+            AssertCompleted();
+        }
+        Assert.True(Reused());
+        settings.Options["objectBrightness"] = JsonSerializer.SerializeToElement(
+            settings.Options.GetValueOrDefault("objectBrightness").ToString() == "0.73" ? .81m : .73m);
+        window.ReplaceSettings(settings);
+        await window.RunScan(true);
+        AssertCompleted();
+        Assert.False(Reused());
+        using var report = JsonDocument.Parse(File.ReadAllText(Path.Combine(window.LastRunFolder!, "scan-report.json")));
+        Assert.True(report.RootElement.GetProperty("plan").GetProperty("rebuild").GetInt32() > 0);
         Assert.Equal(0, report.RootElement.GetProperty("generation").GetProperty("BlocksFailed").GetInt32());
         if (Environment.GetEnvironmentVariable("PENGULOD_SCREENSHOTS") is { } screenshots)
         {

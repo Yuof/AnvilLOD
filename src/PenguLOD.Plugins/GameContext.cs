@@ -246,7 +246,7 @@ public sealed class GameContext : IDisposable
     // ---------- MO2 instance mode ----------
 
     /// <summary>Top-level folders indexed from mods. Grows as later milestones need textures etc.</summary>
-    public static readonly string[] Mo2LooseRoots = ["meshes", "lodsettings", "dyndolod", "textures\\terrain\\lodgen", "grass", "seasons"];
+    public static readonly string[] Mo2LooseRoots = ["meshes", "lodsettings", "dyndolod", "textures\\terrain\\lodgen", "grass", "seasons", "shaders\\features"];
 
     private static GameContext OpenMo2(GameContextOptions o, IProgress<string>? progress)
     {

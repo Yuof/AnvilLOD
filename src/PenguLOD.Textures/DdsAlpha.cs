@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using PenguLOD.Textures.Bc;
 using PenguLOD.Textures.Dds;
 
@@ -15,92 +16,72 @@ public static class DdsAlpha
 
     public const byte CutoutLow = 15, CutoutHigh = 240;
 
-    public static bool NeedsOpaqueCopy(byte[] dds) => IsTranslucent(dds) && !IsCutoutMask(dds);
+    private enum AlphaKind { Opaque, Cutout, Translucent }
 
-    public static bool IsCutout(byte[] dds) => IsTranslucent(dds) && IsCutoutMask(dds);
+    public static bool NeedsOpaqueCopy(byte[] dds) => Classify(dds) == AlphaKind.Translucent;
 
-    private static bool IsCutoutMask(byte[] dds)
-    {
-        var (rgba, _, _, _) = DdsFile.DecodeTopMip(dds);
-        int below = 0, between = 0;
-        for (int i = 3; i < rgba.Length; i += 4)
-        {
-            var a = rgba[i];
-            if (a >= OpaqueAbove) continue;
-            below++;
-            if (a > CutoutLow && a < CutoutHigh) between++;
-        }
-        return between * 2 < below;
-    }
+    public static bool IsCutout(byte[] dds) => Classify(dds) == AlphaKind.Cutout;
 
-    /// <summary>True when the top mip has any texel with alpha below <see cref="OpaqueAbove"/>. Formats without alpha say no.</summary>
-    public static bool IsTranslucent(byte[] dds)
+    /// <summary>True when any texel in the top mip has alpha below <see cref="OpaqueAbove"/>.</summary>
+    public static bool IsTranslucent(byte[] dds) => Classify(dds, stopOnFirst: true) != AlphaKind.Opaque;
+
+    private static AlphaKind Classify(byte[] dds, bool stopOnFirst = false)
     {
         var info = DdsFile.ReadInfo(dds);
+        int below = 0, between = 0;
+        bool Count(byte alpha)
+        {
+            if (alpha >= OpaqueAbove) return false;
+            below++;
+            if (alpha > CutoutLow && alpha < CutoutHigh) between++;
+            return stopOnFirst;
+        }
+
         if (info.Uncompressed)
         {
-            // 24-bit, BGRX and legacy X8 files carry no alpha; their fourth byte (if any) is padding.
-            if (!DdsFile.HasAlpha(dds, info)) return false;
-            if (info.BitsPerPixel != 32)
-            {
-                // Packed 16-bit formats with alpha (A1R5G5B5, A4R4G4B4): expand, then test the same way.
-                var rgba = DdsFile.DecodeTopMip(dds).Rgba;
-                for (int i = 3; i < rgba.Length; i += 4) if (rgba[i] < OpaqueAbove) return true;
-                return false;
-            }
-            var data = dds.AsSpan(info.DataOffset);
-            long n = (long)info.Width * info.Height;
-            if (n * 4 > data.Length) throw new InvalidDataException("Truncated texture.");
-            for (int i = 0; i < n; i++) if (data[i * 4 + 3] < OpaqueAbove) return true;
-            return false;
+            if (!DdsFile.HasAlpha(dds, info)) return AlphaKind.Opaque;
+            DdsFile.RequireTopMip(dds, info);
+            ReadOnlySpan<byte> pixels = info.BitsPerPixel == 32
+                ? dds.AsSpan(info.DataOffset, checked(info.Width * info.Height * 4))
+                : DdsFile.DecodeTopMip(dds).Rgba;
+            for (int i = 3; i < pixels.Length; i += 4)
+                if (Count(pixels[i])) return AlphaKind.Translucent;
         }
-        switch (info.Format)
+        else
         {
-            case BcFormat.Bc3:
+            if (info.Format is BcFormat.Bc4 or BcFormat.Bc5) return AlphaKind.Opaque;
+            var blocks = DdsFile.TopMipBlocks(dds, info);
+            int blockBytes = info.Format.BlockBytes(), offset = 0;
+            Span<byte> rgba = stackalloc byte[64];
+            for (int y = 0; y < info.Height; y += 4)
             {
-                // Alpha endpoints sit in the first two bytes of each block; the palette lies between them (or is 0/255 at the
-                // extremes for the six-value mode), so the lower endpoint is the darkest texel unless the six-value mode uses 0.
-                var blocks = DdsFile.TopMipBlocks(dds, info);
-                for (int o = 0; o + 16 <= blocks.Length; o += 16)
+                PenguLOD.Core.Pipeline.RunLimits.Check();
+                for (int x = 0; x < info.Width; x += 4, offset += blockBytes)
                 {
-                    byte a0 = blocks[o], a1 = blocks[o + 1];
-                    if (Math.Min(a0, a1) < OpaqueAbove) return true;
+                    var block = blocks.Slice(offset, blockBytes);
+                    if (IsOpaqueBlock(block, info.Format)) continue;
+                    BcDecoder.DecodeBlock(block, rgba, info.Format);
+                    for (int row = 0; row < Math.Min(4, info.Height - y); row++)
+                        for (int col = 0; col < Math.Min(4, info.Width - x); col++)
+                            if (Count(rgba[(row * 4 + col) * 4 + 3])) return AlphaKind.Translucent;
                 }
-                return false;
             }
-            case BcFormat.Bc2:
-            {
-                var blocks = DdsFile.TopMipBlocks(dds, info);
-                for (int o = 0; o + 16 <= blocks.Length; o += 16)
-                    for (int k = 0; k < 8; k++)
-                        if (((blocks[o + k] & 0xF) * 17) < OpaqueAbove || ((blocks[o + k] >> 4) * 17) < OpaqueAbove) return true;
-                return false;
-            }
-            case BcFormat.Bc1:
-            {
-                // BC1 1-bit punch-through alpha: when c0 <= c1, 2-bit index 3 decodes to RGBA (0,0,0,0) which LOD shaders alpha-test!
-                var blocks = DdsFile.TopMipBlocks(dds, info);
-                for (int o = 0; o + 8 <= blocks.Length; o += 8)
-                {
-                    ushort c0 = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(blocks.Slice(o, 2));
-                    ushort c1 = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(blocks.Slice(o + 2, 2));
-                    if (c0 > c1) continue;
-                    uint idx = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(blocks.Slice(o + 4, 4));
-                    for (int k = 0; k < 16; k++, idx >>= 2)
-                        if ((idx & 3u) == 3u) return true;
-                }
-                return false;
-            }
-            case BcFormat.Bc7:
-            {
-                var (rgba, _, _, _) = DdsFile.DecodeTopMip(dds);
-                for (int i = 3; i < rgba.Length; i += 4) if (rgba[i] < OpaqueAbove) return true;
-                return false;
-            }
-            default:
-                return false; // BC4/BC5 aren't diffuse textures
         }
+        if (below == 0) return AlphaKind.Opaque;
+        return between * 2 < below ? AlphaKind.Cutout : AlphaKind.Translucent;
     }
+
+    // Common opaque encodings can be classified without expanding colour channels.
+    private static bool IsOpaqueBlock(ReadOnlySpan<byte> block, BcFormat format) => format switch
+    {
+        BcFormat.Bc1 => BinaryPrimitives.ReadUInt16LittleEndian(block) > BinaryPrimitives.ReadUInt16LittleEndian(block[2..]),
+        BcFormat.Bc2 => BinaryPrimitives.ReadUInt64LittleEndian(block) == ulong.MaxValue,
+        // Equal BC3 endpoints still allow a zero-alpha selector. A constant index of zero selects endpoint zero.
+        BcFormat.Bc3 => block[0] >= OpaqueAbove && (block[0] > block[1] && block[1] >= OpaqueAbove ||
+            (BinaryPrimitives.ReadUInt64LittleEndian(block) >> 16) == 0),
+        BcFormat.Bc7 => (block[0] & 15) != 0, // modes 0–3 encode only RGB
+        _ => false
+    };
 
     /// <summary>
     /// A copy of the texture with alpha forced to 255. BC2/BC3 are patched block by block, so colours and mips stay byte-identical;

@@ -255,7 +255,7 @@ public static class ScanPipeline
 
         progress?.Report("Indexing BSAs (meshes, LOD settings, DynDOLOD rules, tree billboards)...");
         var assets = game.BuildAssets(
-            p => p.StartsWith("meshes\\", StringComparison.Ordinal) || p.StartsWith("lodsettings\\", StringComparison.Ordinal)
+            p => p.Equals(CsGrassLodStage.FeatureIni, StringComparison.OrdinalIgnoreCase) || p.StartsWith("meshes\\", StringComparison.Ordinal) || p.StartsWith("lodsettings\\", StringComparison.Ordinal)
                  || p.StartsWith("dyndolod\\", StringComparison.Ordinal) || p.StartsWith("textures\\terrain\\lodgen\\", StringComparison.Ordinal)
                  || p.StartsWith("grass\\", StringComparison.Ordinal) || p.StartsWith("seasons\\", StringComparison.Ordinal)
                  || p.StartsWith("pbrjsons\\", StringComparison.Ordinal)
@@ -333,7 +333,14 @@ public static class ScanPipeline
             if (childCopies.Worlds.Count > 0)
                 progress?.Report($"Child worldspaces copied into their parent's LOD: {string.Join(", ", childCopies.Worlds.Select(w => $"{w.Child} -> {w.Parent}"))}");
         }
-        var scanner = new MutagenReferenceScanner(game, assets, resolver, childCopies);
+        var objectSwaps = req.Seasons
+            ? SeasonalAssets.Read(game, assets, SeasonSwaps.ObjectSections, req.SeasonsStrict, Warn, onlySeasons)
+            : new Dictionary<string, Dictionary<Mutagen.Bethesda.Plugins.FormKey, Mutagen.Bethesda.Plugins.FormKey>>();
+        var scanner = new MutagenReferenceScanner(game, assets, resolver, childCopies)
+        {
+            SeasonalBases = objectSwaps.Values.SelectMany(swaps => swaps.Where(p => p.Key != p.Value))
+                .Select(p => p.Key.ToString()).ToHashSet(StringComparer.OrdinalIgnoreCase)
+        };
         // The PBR option also picks the PBR-patched waterfall models (Community Shaders only), when the load order has them.
         var scan = scanner.Scan(req.Scan, progress, ct);
         if (scanner.BaseObjectSwaps is { ConfigFiles: > 0 } bos)
@@ -357,14 +364,14 @@ public static class ScanPipeline
         bool hasExistingHeightmaps = req.Generate && scan.Grids.Keys.Any(ws =>
             assets.EnumeratePaths($"textures\\terrain\\{ws.ToLowerInvariant()}\\").Any(p => p.Contains(".terrain.heightmap.", StringComparison.OrdinalIgnoreCase)));
         TerrainReader.Result? terrain = null;
-        if ((req.RemoveBuried || req.Generate && (req.Underside || req.Occlusion is not null || hasExistingHeightmaps)) && scan.Grids.Count > 0)
+        if ((req.RemoveBuried || req.RemoveUnderwater || req.Generate && (req.Underside || req.Occlusion is not null || hasExistingHeightmaps)) && scan.Grids.Count > 0)
         {
             progress?.Report("Reading terrain heights (LAND)...");
             terrain = TerrainReader.Read(game, scan.Grids.Keys.ToList(), ct);
             progress?.Report($"Terrain: {terrain.Heights.CellCount:N0} cells in {terrain.Elapsed.TotalSeconds:F1}s");
         }
         // Only the buried-triangle test (and the block hashes it feeds) depends on RemoveBuried; the underside reads the same heights.
-        var cullTerrain = req.RemoveBuried ? terrain : null;
+        var cullTerrain = req.RemoveBuried || req.RemoveUnderwater ? terrain : null;
 
         GrassLodSource? grass = null;
         IReadOnlyList<LodReference> allRefs = scan.References;
@@ -401,7 +408,7 @@ public static class ScanPipeline
             var occ = OcclusionStage.Run(game, terrain.Heights, scan.Grids, scan.References, scan.Trees, assets, occlusionFolder, req.Occlusion, progress, Warn, ct,
                 scanner.OutdoorBases, PenguLOD.Core.Occlusion.OcclusionWorldRules.For(req.Occlusion.Mode, dynDolodIni));
             if (occ.Path is not null)
-                progress?.Report($"Occlusion.esp: {occ.Cells:N0} cells of {occ.Worldspaces} worldspace(s) in {occ.Elapsed.TotalSeconds:F0}s (clearance {req.Occlusion.Clearance:0}), written to {occ.Path}. Put it last in your plugin order.");
+                progress?.Report($"Occlusion.esp: {occ.Cells:N0} cells of {occ.Worldspaces} worldspace(s) in {occ.Elapsed.TotalSeconds:F0}s (clearance {req.Occlusion.Clearance:0}), written to {occlusionFolder}. Load last in this order: {string.Join(", ", occ.Files!.Select(Path.GetFileName))}.");
             if (occ.Skipped.Count > 0) progress?.Report($"Occlusion: left out (too small, switched off, no landscape or no cell the mode takes): {string.Join(", ", occ.Skipped)}");
         }
         // Trees that go into object LOD instead of the billboard tree LOD files:
@@ -662,7 +669,7 @@ public static class ScanPipeline
             var seasonalVariants = scan.TextureVariants?.ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
             preparedGenerator = new LodGenerator(assets, cullTerrain?.Heights, new CompositeSyntheticSource(grass, cards, tree3d, ships))
             {
-                RemoveUnderwater = req.RemoveUnderwater, Brightness = req.ObjectBrightness, SnowShaderMode = req.SnowShaderMode, SnowCover = req.SnowCover,
+                RemoveBuried = req.RemoveBuried, RemoveUnderwater = req.RemoveUnderwater, Brightness = req.ObjectBrightness, SnowShaderMode = req.SnowShaderMode, SnowCover = req.SnowCover,
                 FitMountains = req.MountainFit && req.MountainInset > 0f, Pbr = pbrLod, Opaque = opaqueLod, Categorize = SizeBreakdown.Categorize,
                 Inset = req.IceInset > 0f || req.MountainInset > 0f || req.ObjectInset > 0f || req.DetailedShips ? path => LodInset.For(path, req.IceInset, req.MountainInset, req.DetailedShips ? LodInset.DefaultShip : 0f, req.ObjectInset) : null,
                 TextureVariants = seasonalVariants, RecipeMapper = recipeMapper is null ? null : recipeMapper.Map,
@@ -716,8 +723,8 @@ public static class ScanPipeline
         var hashes = new System.Collections.Concurrent.ConcurrentDictionary<QuadKey, string>();
         Parallel.ForEach(quads, RunLimits.Parallel(ct), kv =>
             hashes[kv.Key] = QuadHasher.Hash(kv.Key, kv.Value, Fingerprint,
-                req.SettingsFingerprint + (req.ObjectAtlas ? $"|atlas{ObjectAtlasStage.Version}:{req.AtlasCellSize}:{req.AtlasPageSize}" : "") + (req.OptimizeObjectTextures ? $"|objecttextures{ObjectTextureOptimizationStage.Version}:{req.ObjectTextureSize}" : "") + (mapObjectLevel >= 0 ? $"|map32:{mapObjectLevel}" : "") + (MathF.Abs(req.ObjectBrightness - 1f) > 0.001f ? $"|bright:{req.ObjectBrightness:F2}" : "") + (req.PbrLod ? FormattableString.Invariant($"|pbr:{req.PbrLodBrightness:F2}:{req.PbrLodSize}") : "") + (ruleOptions.Candles ? "|candles" : "") + (ruleOptions.FxGlow ? "|fxglow" : "") + (ruleOptions.CustomFile is { } cf ? $"|rules:{new FileInfo(cf).Length}:{new FileInfo(cf).LastWriteTimeUtc.Ticks}" : "") + (req.SnowShaderMode != 0 ? $"|snowmode:{req.SnowShaderMode}" : "") + (req.SnowCover != 0 ? $"|snowcover:{req.SnowCover}" : "") + (req.MountainFit && req.MountainInset > 0f ? "|mtnfit1" : "") + (req.OpaqueAlpha ? "|opaque1" : "") + (req.DetailedShips ? FormattableString.Invariant($"|ships2:{LodInset.DefaultShip:F1}") : "") + (req.IceInset > 0f ? FormattableString.Invariant($"|iceinset:{req.IceInset:F1}") : "") + (req.MountainInset > 0f ? FormattableString.Invariant($"|mtninset:{req.MountainInset:F1}") : "") + (req.ObjectInset > 0f ? FormattableString.Invariant($"|objinset:{req.ObjectInset:F1}") : "") + (cullTerrain is null ? "|keep-buried"
-                    : "|terrain:" + (cullTerrain.Fingerprints.TryGetValue(kv.Key.Worldspace, out var tf) ? tf : "none") + (req.RemoveUnderwater ? "|water:" + cullTerrain.Heights.WaterFingerprint(kv.Key.Worldspace) : "")),
+                req.SettingsFingerprint + (req.ObjectAtlas ? $"|atlas{ObjectAtlasStage.Version}:{req.AtlasCellSize}:{req.AtlasPageSize}" : "") + (req.OptimizeObjectTextures ? $"|objecttextures{ObjectTextureOptimizationStage.Version}:{req.ObjectTextureSize}" : "") + (mapObjectLevel >= 0 ? $"|map32:{mapObjectLevel}" : "") + (MathF.Abs(req.ObjectBrightness - 1f) > 0.001f ? $"|bright:{req.ObjectBrightness:F2}" : "") + (req.PbrLod ? FormattableString.Invariant($"|pbr:{req.PbrLodBrightness:F2}:{req.PbrLodSize}") : "") + (ruleOptions.Candles ? "|candles" : "") + (ruleOptions.FxGlow ? "|fxglow" : "") + (ruleOptions.CustomFile is { } cf ? $"|rules:{new FileInfo(cf).Length}:{new FileInfo(cf).LastWriteTimeUtc.Ticks}" : "") + (req.SnowShaderMode != 0 ? $"|snowmode:{req.SnowShaderMode}" : "") + (req.SnowCover != 0 ? $"|snowcover:{req.SnowCover}" : "") + (req.MountainFit && req.MountainInset > 0f ? "|mtnfit1" : "") + (req.OpaqueAlpha ? "|opaque1" : "") + (req.DetailedShips ? FormattableString.Invariant($"|ships2:{LodInset.DefaultShip:F1}") : "") + (req.IceInset > 0f ? FormattableString.Invariant($"|iceinset:{req.IceInset:F1}") : "") + (req.MountainInset > 0f ? FormattableString.Invariant($"|mtninset:{req.MountainInset:F1}") : "") + (req.ObjectInset > 0f ? FormattableString.Invariant($"|objinset:{req.ObjectInset:F1}") : "") + (cullTerrain is null || !req.RemoveBuried ? "|keep-buried"
+                    : "|terrain:" + (cullTerrain.Fingerprints.TryGetValue(kv.Key.Worldspace, out var tf) ? tf : "none")) + (cullTerrain is not null && req.RemoveUnderwater ? "|water:" + cullTerrain.Heights.WaterFingerprint(kv.Key.Worldspace) : ""),
                 id => scan.TextureVariants is { } tv && tv.TryGetValue(id, out var v) ? Fingerprint(v.FullModel) : null,
                 meshTransformStamps is null ? null : MeshStamp));
         sw.Stop();
@@ -802,15 +809,18 @@ public static class ScanPipeline
             manifest.Commit(hashes, plan.Rebuild.Where(q => !failed.Contains(q)), failed, plan.StaleFiles);
 
             // Seasons of Skyrim: seasonal copies of the object LOD blocks, after the normal ones are up to date.
+            var seasonalScopes = scan.Grids.Values.SelectMany(grid => LodLevels.All.Where(level =>
+                grid.Settings.Supports(level) && (req.Levels is not { Count: > 0 } || req.Levels.Contains(level)))
+                .Select(level => new QuadKey(grid.Worldspace, level, 0, 0))).ToArray();
             if (req.Seasons)
             {
                 progress?.Report("Seasons: building seasonal object LOD from Data\\Seasons\\*_" + string.Join("/_", SeasonSwaps.Seasons.Select(s => s.Suffix).Where(onlySeasons.Contains)) + ".ini...");
                 var seasonal = SeasonalLod.Build(game, assets, assets.EnumeratePaths, resolver, quads, generator, output, progress, ct, grass, sceneTrees, tree3d, req.Scan.Tree3D, seasonalVariants,
-                    req.SeasonsStrict, Warn, onlySeasons);
+                    req.SeasonsStrict, Warn, onlySeasons, objectSwaps, scanner.SeasonalReferences, scan.Grids, seasonalScopes);
                 if (seasonal.Seasons == 0 && seasonal.Messages.Count == 0)
                     progress?.Report("Seasons: no season INI files found in Data\\Seasons; nothing written.");
             }
-            else SeasonalLod.RemoveAll(output, quads.Keys);
+            else SeasonalLod.RemoveAll(output, seasonalScopes);
 
             if (req.Scan.TreeLod && bttTrees is { } treeRefs)
             {

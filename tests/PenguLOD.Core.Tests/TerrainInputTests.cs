@@ -20,6 +20,21 @@ public sealed class TerrainInputTests
     private static IEnumerable<Cell> Cells(SkyrimMod mod) => mod.Worldspaces.Single().SubCells.SelectMany(b => b.Items).SelectMany(b => b.Items);
     private sealed class Lines : IProgress<string> { public List<string> Seen { get; } = []; public void Report(string value) => Seen.Add(value); }
 
+    [Theory]
+    [InlineData(0, -2048, true)]
+    [InlineData(16, -2048, false)]
+    [InlineData(0, 300, false)]
+    public void EmptyBakedCellsUseTheDefaultMaterialWhileDarkAndSculptedCellsKeepTheirs(byte color, float height, bool fill)
+    {
+        using var f = new TerrainFixture(missingCell: true);
+        BlueDefault(f);
+        TextureFixture.Put(f.Textures.Data, @"meshes\terrain\FixtureWorld\FixtureWorld.4.-4.-4.btr",
+            PenguLOD.Meshes.TerrainTileBuilder.Build(new("FixtureWorld", LodLevel.Lod4, -4, -4), (_, _) => height, (_, _) => null).Bytes);
+        TextureFixture.Put(f.Textures.Data, @"textures\terrain\FixtureWorld\FixtureWorld.4.-4.-4.dds", TextureFixture.Solid(color, color, color));
+        TerrainGeneration.Run(f.Request);
+        Assert.InRange(Tile(f).Pixels[(8 * 64 + 56) * 4 + 2], fill ? 225 : 0, fill ? 245 : 24);
+    }
+
     [Fact]
     public void UncoveredLandIsFilledAtTheDefaultHeightWithTheDefaultTextureAndWater()
     {

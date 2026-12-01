@@ -152,6 +152,113 @@ public class SeasonalPipelineTests
         Assert.Equal(2,report.Issues.Count(i=>i.Code=="unresolved-seasonal-swap"&&i.Severity=="Warning"));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void IncrementalBuildRestoresMissingAndCorruptTreeOutputs(bool corrupt)
+    {
+        using var f = Fixture();
+        const string vanilla = @"meshes\terrain\FixtureWorld\trees\FixtureWorld.4.0.-4.btt";
+        TextureFixture.Put(f.Textures.Data, vanilla, TreeLodFiles.EmptyBlock());
+        var request = Request(f, false);
+        string cache = Path.Combine(f.Root, "cache"), output = request.Lod!.OutputFolder!;
+        var first = GenerationPipeline.Run(request, cache);
+        Assert.True(first.Success, first.Error);
+        var targets = Directory.GetFiles(output, "*", SearchOption.AllDirectories).Where(path =>
+            path.EndsWith(".btt", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".lst", StringComparison.OrdinalIgnoreCase)
+            || path.EndsWith(".WIN.dds", StringComparison.OrdinalIgnoreCase) && path.Contains("trees", StringComparison.OrdinalIgnoreCase))
+            .ToDictionary(path => path, File.ReadAllBytes);
+        Assert.Contains(targets.Keys, path => path.EndsWith(".WIN.btt"));
+        Assert.Equal(TreeLodFiles.EmptyBlock(), targets[GamePath.ToFileSystemPath(output, vanilla)]);
+        foreach (var (path, bytes) in targets)
+        {
+            if (corrupt) { var bad = bytes.ToArray(); bad[0] ^= 255; File.WriteAllBytes(path, bad); }
+            else File.Delete(path);
+        }
+        if (corrupt)
+        {
+            string[] Snapshot() => Directory.GetFiles(output, "*", SearchOption.AllDirectories).Order()
+                .Select(p => Path.GetRelativePath(output, p) + "=" + OutputSnapshot.HashFile(p)).ToArray();
+            var damaged = Snapshot();
+            using var cancel = new CancellationTokenSource();
+            var onRepair = new CallbackProgress(line => {
+                if (line.StartsWith("Tree LOD ") && line.Contains(" types in a ")) cancel.Cancel();
+            });
+            Assert.ThrowsAny<OperationCanceledException>(() => GenerationPipeline.Run(request, cache, onRepair, cancel.Token));
+            Assert.Equal(damaged, Snapshot());
+        }
+        var next = GenerationPipeline.Run(request, cache);
+        Assert.True(next.Success, next.Error);
+        foreach (var (path, bytes) in targets) Assert.Equal(bytes, File.ReadAllBytes(path));
+        Assert.True(OutputManagement.Verify([output, request.Textures!.OutputFolder, request.Terrain!.OutputFolder]).Valid);
+    }
+
+    [Fact]
+    public void WinterReplacementCanCreateTheOnlyObjectBlockAndRemoveItAgain()
+    {
+        using var f = Fixture();
+        File.Delete(GamePath.ToFileSystemPath(f.Textures.Data, @"meshes\fixture\object_lod_0.nif"));
+        var request = new ScanRequest(f.Game, new(Worldspaces:["FixtureWorld"], TreeLod:false, DynamicLod:false, GridObjects:false),
+            OutputFolder:Path.Combine(f.Root, "lod"), Generate:true, Seasons:true, OnlySeasons:"WIN", GrassLod:false,
+            ChildWorlds:false, RemoveBuried:false, RemoveUnderwater:false, SkseDll:SkseDllChoice.None);
+        var result = ScanPipeline.Run(request, null, default);
+        Assert.Equal(0, result.Stats.LodReferencesFound);
+        Assert.Contains(Read(".WIN", request.OutputFolder!).Parts, p => p.Material.Textures[0].EndsWith("seasonobject.dds"));
+        Assert.DoesNotContain(Directory.GetFiles(request.OutputFolder!, "*.bto", SearchOption.AllDirectories), p => !p.EndsWith(".WIN.bto"));
+        ScanPipeline.Run(request with { Seasons = false }, null, default);
+        Assert.Empty(Directory.GetFiles(request.OutputFolder!, "*.bto", SearchOption.AllDirectories));
+    }
+
+    [Fact]
+    public void UnderwaterCullingWorksWithBuriedCullingDisabledAndInvalidatesTheBlock()
+    {
+        FormKey worldKey = default;
+        using var f = Fixture(mod => {
+            var world = mod.Worldspaces.Single();
+            worldKey = world.FormKey;
+            world.LandDefaults!.DefaultWaterHeight = 2000;
+            foreach (var cell in world.SubCells[0].Items[0].Items) cell.WaterHeight = null;
+        });
+        var part = TextureFixture.Card("submerged", @"textures\object.dds");
+        var submerged = part with { Positions = part.Positions.Select(p => new Vector3(p.X, p.Y, 4 + p.Z/80)).ToArray() };
+        TextureFixture.Put(f.Textures.Data, @"meshes\fixture\object_lod_0.nif", LodNifWriter.Write("object", [submerged]));
+        var request = new ScanRequest(f.Game, new(Worldspaces:["FixtureWorld"], TreeLod:false, DynamicLod:false, GridObjects:false),
+            OutputFolder:Path.Combine(f.Root, "lod"), Generate:true, GrassLod:false, ChildWorlds:false,
+            RemoveBuried:false, RemoveUnderwater:false, SkseDll:SkseDllChoice.None);
+        var keep = ScanPipeline.Run(request, null, default).Generation!;
+        Assert.True(keep.Triangles > 0);
+        var water = ScanPipeline.Run(request with { RemoveUnderwater = true }, null, default).Generation!;
+        Assert.Equal(0, water.Triangles);
+        Assert.True(water.TrianglesCulled > 0);
+        var land = ScanPipeline.Run(request with { RemoveBuried = true }, null, default).Generation!;
+        Assert.Equal(keep.Triangles, land.Triangles);
+        var both = ScanPipeline.Run(request with { RemoveBuried = true, RemoveUnderwater = true }, null, default).Generation!;
+        Assert.Equal(0, both.Triangles);
+
+        void WriteWaterHeight(float height)
+        {
+            var patch = new SkyrimMod(ModKey.FromNameAndExtension("WaterLevel.esp"), SkyrimRelease.SkyrimSE);
+            patch.Worldspaces.Add(new Worldspace(worldKey, SkyrimRelease.SkyrimSE) { EditorID = "FixtureWorld",
+                LandDefaults = new WorldspaceLandDefaults { DefaultWaterHeight = height, DefaultLandHeight = -2048 } });
+            patch.WriteToBinary(Path.Combine(f.Textures.Data, "WaterLevel.esp"));
+        }
+        WriteWaterHeight(-2000);
+        File.AppendAllText(f.Textures.Plugins, "\n*WaterLevel.esp\n");
+        var incremental = request with { CleanOutput = false, RemoveUnderwater = true };
+        var dry = ScanPipeline.Run(incremental, null, default);
+        Assert.Equal(keep.Triangles, dry.Generation!.Triangles);
+        Assert.Empty(ScanPipeline.Run(incremental, null, default).Plan.Rebuild);
+        WriteWaterHeight(2000);
+        var flooded = ScanPipeline.Run(incremental, null, default);
+        Assert.NotEmpty(flooded.Plan.Rebuild);
+        Assert.Equal(0, flooded.Generation!.Triangles);
+    }
+
+    private sealed class CallbackProgress(Action<string> report) : IProgress<string>
+    {
+        public void Report(string value) => report(value);
+    }
+
     private static TerrainFixture Fixture(Action<SkyrimMod>? edit=null)
     {
         uint baseId=0,seasonId=0;

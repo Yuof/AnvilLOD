@@ -55,6 +55,7 @@ public sealed class LodGenerator
     public OpaqueLodTextures? Opaque { get; init; }
 
     /// <summary>Also drop triangles that lie completely below the water surface of their cell (needs the water heights in the terrain data).</summary>
+    public bool RemoveBuried { get; init; } = true;
     public bool RemoveUnderwater { get; init; }
 
     /// <summary>Which snow/ash LOD shader full-texture shapes get: 0 = HD at LOD4 only (DynDOLOD), 1 = the plain one everywhere, 2 = HD everywhere. See <see cref="BtoBuilder.ShapeNameFor"/>.</summary>
@@ -585,7 +586,7 @@ public sealed class LodGenerator
                 try
                 {
                     var test = _terrain is null ? null
-                        : new BtoBuilder.TerrainTest((x, y) => _terrain.HeightAt(quad.Worldspace, x, y), TerrainHeights.MarginFor(quad.Level),
+                        : new BtoBuilder.TerrainTest(RemoveBuried ? (x, y) => _terrain.HeightAt(quad.Worldspace, x, y) : null, TerrainHeights.MarginFor(quad.Level),
                             RemoveUnderwater ? (x, y) => _terrain.WaterAt(quad.Worldspace, x, y) : null);
                     var result = BtoBuilder.Build(quad, quads[quad], key =>
                     {
