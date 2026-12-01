@@ -1,10 +1,40 @@
 using System.Globalization;
 using System.Text.Json;
+using PenguLOD.Core.Lod;
 using PenguLOD.Core.Pipeline;
+using PenguLOD.Core.World;
 using PenguLOD.Meshes.Nif;
 using PenguLOD.Textures.Dds;
 
 namespace PenguLOD.Plugins;
+
+/// <summary>Base-season placements in the planned LOD4 blocks, and tree mesh triangles measured in those published blocks.</summary>
+public sealed record Lod4TreeCoverage(long Installed, long Generated, long ObjectCards, long? TreeTriangles)
+{
+    internal static Lod4TreeCoverage Measure(IReadOnlyDictionary<QuadKey, IReadOnlyList<LodReference>> quads,
+        OutputCostReport costs, CancellationToken ct)
+    {
+        var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        long installed = 0, generated = 0, cards = 0;
+        foreach (var (quad, references) in quads)
+        {
+            if (quad.Level != LodLevel.Lod4) continue;
+            ct.ThrowIfCancellationRequested();
+            files.Add(quad.RelativePath.Replace('\\', '/'));
+            foreach (var reference in references)
+            {
+                if (reference.Meshes.Lod4 is not { } mesh) continue;
+                if (Tree3DSource.IsGeneratedLod4(mesh)) generated++;
+                else if (mesh.StartsWith(Tree3DSource.Prefix, StringComparison.Ordinal)) installed++;
+                else if (mesh.StartsWith(TreeCardSource.Prefix, StringComparison.Ordinal)) cards++;
+            }
+        }
+        long? triangles = 0;
+        foreach (var block in costs.Blocks.Where(b => files.Contains(b.File.Replace('\\', '/'))))
+            triangles += block.Layers?.Where(layer => layer.Layer == LodLayers.Tree3D).Sum(layer => layer.Triangles);
+        return new(installed, generated, cards, triangles);
+    }
+}
 
 public sealed record BlockCost(string File, string World, int Level, string Season, long Bytes,
     IReadOnlyList<GeometryCost>? Layers, string? Unavailable = null)

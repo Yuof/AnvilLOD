@@ -74,7 +74,7 @@ The grass cache has its own worldspace field. Textures always cover the whole lo
 Each stage has a **Settings** button. The defaults are a reasonable start. For a first run:
 
 - On **Overview**, under **Presets**, click **Balanced**. It sets DynDOLOD's Medium mesh rules and the texture sizes TexGen and DynDOLOD choose for your game's resolution. **High** and **Performance** use the High and Low rules.
-- Turn on **3D tree LOD** if you want 3D trees in the nearest LOD band. It costs more to draw.
+- Turn on **3D tree LOD** to use installed near-tree models. **Build missing 3D tree models** also lets PenguLOD reduce full trees that lack a matching model. After a build, **Overview** shows how many base LOD4 placements use each source and how many 3D tree triangles the published blocks contain. Object-LOD tree cards are counted separately. These totals describe the selected blocks across the worldspaces. Each camera sees a subset. Older saved jobs gain these figures on their next LOD rebuild.
 - Leave **Grass billboard LOD** on only if you have a grass cache, from this run or an
   earlier one. To use a cache you already have installed as a mod, turn off **Use generated
   grass cache for LOD** on **Grass cache**; PenguLOD then reads the cache from your mods.

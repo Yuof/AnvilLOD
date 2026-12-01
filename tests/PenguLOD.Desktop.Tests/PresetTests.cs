@@ -436,6 +436,7 @@ public sealed class PresetTests : IDisposable
             Assert.Equal("Low", Option<string>(window.Settings, "preset"));
             Assert.Equal(11m, window.Settings.TextureGenUnitsPerPixel);
             Assert.Equal("The settings match Performance for a 1080p screen.", Status(window));
+            Assert.Contains(window.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == "Tree LOD uses billboards.");
 
             Option(window.Settings, "seasons", true); Dispatcher.UIThread.RunJobs();
             var name = window.GetVisualDescendants().OfType<TextBox>().Single(t => t.Name == "PresetName");

@@ -203,6 +203,7 @@ public sealed class TerrainInputTests
         });
         BlueDefault(f); File.Delete(GamePath.ToFileSystemPath(f.Textures.Data, @"textures\red.dds"));
         var result = TerrainGeneration.Run(f.Request);
+        Assert.Equal(3, result.DefaultTextureInputs);
         Assert.Contains(result.Warnings, w => w.Contains(@"landscape texture textures\red.dds is missing; 14 cells use the default landscape texture instead"));
         Assert.Equal(2, result.Warnings.Count(w => w.Contains("cannot be resolved; 1 cell use the default landscape texture instead")));
         var tile = Tile(f);

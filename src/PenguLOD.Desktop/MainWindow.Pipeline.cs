@@ -76,6 +76,8 @@ public sealed partial class MainWindow
                 File.WriteAllText(Path.Combine(folder, "texture-report.json"), JsonSerializer.Serialize(textures, PersistentPipeline.Json));
                 _lastTextureGeneration = textures; _textureGenResults.ItemsSource = textures.Items;
                 _textureGenSummary.Text = $"{textures.Files:N0} files · {textures.Errors:N0} failures · {textures.Warnings.Count:N0} warnings";
+                int skipped = textures.Items.Count(i => i.Status == "Skipped");
+                if (skipped > 0) _pipelineSummary.Text += $"\nTexture generation skipped {skipped:N0} items.";
                 if (textures.Published) _settings.UseGeneratedTextures = string.IsNullOrWhiteSpace(snapshot.TextureGenFilter);
             }
             if (result.Terrain is { } terrain)
@@ -87,12 +89,28 @@ public sealed partial class MainWindow
                     ? $"{performance.BuiltTiles} tiles generated · {performance.ReusedTiles} tiles restored · {performance.Timings.GetValueOrDefault("terrain-sampling"):F2}s sampling · {performance.Timings.GetValueOrDefault("terrain-encoding"):F2}s encoding."
                     : $"{terrain.Seconds:F1}s generation.";
                 _terrainSummary.Text = $"{terrain.Tiles.Count:N0} terrain tiles · {terrain.Warnings.Count:N0} warnings.\n{detail}\nPrevious output: {terrain.PreviousOutput ?? "none"}";
+                if (terrain.DefaultTextureInputs is > 0)
+                    _pipelineSummary.Text += $"\nTerrain used the default landscape texture for {terrain.DefaultTextureInputs:N0} missing inputs across the selected worlds and seasons.";
                 File.WriteAllText(Path.Combine(folder, "terrain-report.json"), JsonSerializer.Serialize(terrain, PersistentPipeline.Json));
             }
             if (result.Lod is { } summary)
             { ScanReport.Write(Path.Combine(folder, "scan-report.json"), summary, elapsed); ShowSummary(summary); }
-            else if (result.LodReceipt is { } receipt)
-                _counts.Text = $"Reused completed LOD: {receipt.Files:N0} verified files. See the saved job for its generation report.";
+            if (result.LodReceipt is { } receipt)
+            {
+                string verified = $"{receipt.Files:N0} LOD output files verified · {receipt.Warnings.Count:N0} LOD warnings.";
+                _pipelineSummary.Text += "\n" + verified;
+                if (result.Lod is null) _counts.Text = "Reused completed LOD. " + verified;
+                _lastLod4Trees = receipt.Lod4Trees;
+                if (_lastLod4Trees is { } trees)
+                {
+                    string coverage = DescribeLod4Trees(trees);
+                    _pipelineSummary.Text += "\n" + coverage;
+                    _counts.Text += "\n" + coverage;
+                }
+                if (receipt.SkippedMissingMesh is > 0)
+                    _pipelineSummary.Text += $"\nThe scan skipped {receipt.SkippedMissingMesh:N0} references with missing meshes.";
+                UpdatePresetStatus();
+            }
             Save();
             if (!result.Success)
             {

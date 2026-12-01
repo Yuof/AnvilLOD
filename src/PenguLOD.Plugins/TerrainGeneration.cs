@@ -43,7 +43,8 @@ public sealed record TerrainWorldResult(string Worldspace, int LandscapeCells, i
 public sealed record TerrainPerformance(int BuiltTiles, int ReusedTiles, IReadOnlyDictionary<string,double> Timings);
 public sealed record TerrainGenerationResult(string OutputFolder, IReadOnlyList<TerrainWorldResult> Worlds,
     IReadOnlyList<TerrainTileResult> Tiles, IReadOnlyList<string> Warnings, double Seconds, string? PreviousOutput, OutputSnapshot Output,
-    IReadOnlyList<TerrainMaterialReport>? Materials = null, TerrainPerformance? Performance = null);
+    IReadOnlyList<TerrainMaterialReport>? Materials = null, TerrainPerformance? Performance = null,
+    int? DefaultTextureInputs = null);
 
 public static class TerrainGeneration
 {
@@ -186,7 +187,8 @@ public static class TerrainGeneration
         OutputSnapshot output;using(WorkTiming.Measure("output-verification"))output=OutputSnapshot.Capture(stage.Payload,progress,ct);
         beforePublish?.Invoke(stage.Payload,output);
         stage.Commit(progress);
-        return new(request.OutputFolder,reports,tiles,warnings,watch.Elapsed.TotalSeconds,stage.PreviousOutput,output,materials,performance);
+        int substitutions = inputIssues.Count(issue => issue.Code is TerrainInputs.MissingTexture or TerrainInputs.UnresolvedTexture);
+        return new(request.OutputFolder,reports,tiles,warnings,watch.Elapsed.TotalSeconds,stage.PreviousOutput,output,materials,performance,substitutions);
         void Write(string relative,byte[] bytes) { var (file,hash)=Put(relative,bytes);owned.Files[file]=hash; }
         // Safe from any worker: every tile has its own files, and the caller records the hash.
         (string File,string Hash) Put(string relative,byte[] bytes) => Measure("terrain-writing",()=>

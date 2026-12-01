@@ -10,6 +10,27 @@ namespace PenguLOD.Core.Tests;
 
 public sealed class OutputManagementTests : IDisposable
 {
+    [Fact]
+    public void NearTreeCoverageCountsSelectedPlacementsAndMeasuredBaseBlocks()
+    {
+        var near = new QuadKey("Forest", LodLevel.Lod4, -4, 0);
+        var far = near with { Level = LodLevel.Lod8 };
+        static LodReference Tree(string mesh) => new("1", "2", null, "Forest", "trees", default, default, 1,
+            new(mesh, mesh, null, null), LodReferenceFlags.None);
+        var generated = Tree(Tree3DSource.Prefix + "4|native|oak.nif");
+        var installed = Tree(Tree3DSource.Prefix + "4|lod|fir.nif");
+        var card = Tree(TreeCardSource.Prefix + "pine.dds");
+        var quads = new Dictionary<QuadKey, IReadOnlyList<LodReference>>
+        { [near] = [installed, generated, generated, card, Tree("rock.nif")], [far] = [generated] };
+        var costs = new OutputCostReport();
+        var block = new BlockCost(near.RelativePath.Replace('\\', '/'), "Forest", 4, "base", 100,
+            [new("objects", 20, 50, 1), new("tree3d", 85, 100, 1), new("treecard", 4, 8, 1)]);
+        costs.Blocks.AddRange([block, block with { File = "Forest.4.-4.0.WIN.bto" }, block with { File = far.RelativePath }]);
+        Assert.Equal(new(1, 2, 1, 85), Lod4TreeCoverage.Measure(quads, costs, default));
+        costs.Blocks[0] = block with { Layers = null, Unavailable = "mesh unreadable" };
+        Assert.Null(Lod4TreeCoverage.Measure(quads, costs, default).TreeTriangles);
+    }
+
     private readonly string _root = Path.Combine(Path.GetTempPath(), "pengulod-output-tests-" + Guid.NewGuid().ToString("N"));
     private string Folder(string name) => Path.Combine(_root, name);
     private string Put(string folder, string path, byte[] bytes)

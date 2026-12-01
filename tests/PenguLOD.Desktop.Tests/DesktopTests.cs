@@ -880,6 +880,9 @@ public sealed class DesktopTests : IDisposable
             AssertCompleted();
         }
         Assert.True(Reused());
+        Click(window, "Overview");
+        Assert.Contains(window.GetVisualDescendants().OfType<TextBlock>(),
+            t => t.Text?.Contains("LOD output files verified") == true);
         settings.Options["objectBrightness"] = JsonSerializer.SerializeToElement(
             settings.Options.GetValueOrDefault("objectBrightness").ToString() == "0.73" ? .81m : .73m);
         window.ReplaceSettings(settings);
@@ -889,10 +892,20 @@ public sealed class DesktopTests : IDisposable
         using var report = JsonDocument.Parse(File.ReadAllText(Path.Combine(window.LastRunFolder!, "scan-report.json")));
         Assert.True(report.RootElement.GetProperty("plan").GetProperty("rebuild").GetInt32() > 0);
         Assert.Equal(0, report.RootElement.GetProperty("generation").GetProperty("BlocksFailed").GetInt32());
+        Click(window, "Overview");
+        if (GenerationOptions.Get<bool>(settings, "trees") && GenerationOptions.Get<bool>(settings, "lod4"))
+            Assert.Contains(window.GetVisualDescendants().OfType<TextBlock>(),
+                t => t.Text?.Contains("Base LOD4 placements") == true && t.Text.Contains("3D tree triangles"));
         if (Environment.GetEnvironmentVariable("PENGULOD_SCREENSHOTS") is { } screenshots)
         {
-            var scroll = window.GetVisualDescendants().OfType<ScrollViewer>().First(v => v.Content is StackPanel);
-            scroll.ScrollToEnd(); Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+            var summary = window.GetVisualDescendants().OfType<TextBlock>().Single(t =>
+                t.Text?.StartsWith("Elapsed:") == true && t.Text.Contains("LOD output files verified"));
+            var scroll = summary.GetVisualAncestors().OfType<ScrollViewer>().First();
+            var point = summary.TranslatePoint(default, scroll)!.Value;
+            scroll.Offset = new(scroll.Offset.X, scroll.Offset.Y + point.Y - 30);
+            Dispatcher.UIThread.RunJobs(); window.UpdateLayout();
+            Assert.InRange(summary.TranslatePoint(default, window)!.Value.Y, 0, window.Bounds.Height);
             using var frame = window.CaptureRenderedFrame(); frame!.Save(Path.Combine(screenshots, "completed-build.png"), PngBitmapEncoderOptions.Default);
         }
         window.Close();
