@@ -151,6 +151,44 @@ public class Phase4ParityAndRulesTests
     }
 
     [Fact]
+    public void UnreadableQuestScriptsWarnAndKeepIndependentAliasSwitches()
+    {
+        const string brokenScript = "CorruptLengthSentinel";
+        FormKey brokenKey = default, aliasTarget = default, validTarget = default;
+        using var f = new TerrainFixture(editMod: mod =>
+        {
+            aliasTarget = mod.GetNextFormKey();
+            validTarget = mod.GetNextFormKey();
+            var broken = mod.Quests.AddNew("UnreadableScripts");
+            brokenKey = broken.FormKey;
+            broken.VirtualMachineAdapter = new QuestAdapter { Scripts = [new ScriptEntry { Name = brokenScript }] };
+            var alias = new QuestAlias { ID = 1, Name = "ToggleWall", Flags = QuestAlias.Flag.AllowDisabled };
+            alias.ForcedReference.SetTo(aliasTarget);
+            broken.Aliases.Add(alias);
+            var valid = mod.Quests.AddNew("HealthyQuest");
+            var property = new ScriptObjectProperty { Name = "EnableWall", Alias = -1 };
+            property.Object.SetTo(validTarget);
+            valid.VirtualMachineAdapter = new QuestAdapter
+            {
+                Scripts = [new ScriptEntry { Name = "WallScript", Properties = [property] }]
+            };
+        });
+        string path = Path.Combine(f.Textures.Data, "Skyrim.esm");
+        var bytes = File.ReadAllBytes(path);
+        int start = bytes.AsSpan().IndexOf(Encoding.ASCII.GetBytes(brokenScript));
+        Assert.True(start > 2);
+        // Leave record and subrecord boundaries intact. Only the VMAD string overruns its payload.
+        bytes[start - 2] = bytes[start - 1] = 0xff;
+        File.WriteAllBytes(path, bytes);
+        using var game = GameContext.Open(f.Game);
+        var warnings = new List<string>();
+        var switched = QuestSwitchScanner.Scan(game, warn: warnings.Add);
+        Assert.Contains(aliasTarget, switched);
+        Assert.Contains(validTarget, switched);
+        Assert.Contains(brokenKey.ToString(), Assert.Single(warnings));
+    }
+
+    [Fact]
     public void MountainFit_Grid_Pulls_Exterior_Vertices_And_Leaves_Interior_Or_Far_Vertices_Untouched()
     {
         var fullPart = new LodMeshPart

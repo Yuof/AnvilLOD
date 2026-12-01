@@ -96,7 +96,7 @@ public sealed class MutagenReferenceScanner : IReferenceScanner
         var baseObjectRemovals = BaseObjectRemovals.Load(_game, _assets, ct, progress);
         RemovedByBaseObjectSwapper = baseObjectRemovals.Excluded;
         _outdoorBases.Clear(); _outdoorBases.UnionWith(baseObjectRemovals.SwapTargets);
-        var questSwitched = options.DynamicLod ? QuestSwitchScanner.Scan(_game, ct) : [];
+        var questSwitched = options.DynamicLod ? QuestSwitchScanner.Scan(_game, ct, message => progress?.Report(message)) : [];
         var sw = Stopwatch.StartNew();
         var priority = _game.LoadOrder.PriorityOrder;
 
