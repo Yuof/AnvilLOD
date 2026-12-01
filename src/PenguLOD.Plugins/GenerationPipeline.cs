@@ -137,7 +137,7 @@ public static class GenerationPipeline
             if (terrain is not null)
             {
                 active = StageIds.Terrain;
-                string terrainFingerprint=Fingerprint(terrain) + "|recorded-terrain-heights-v1";
+                string terrainFingerprint=Fingerprint(terrain) + "|recorded-terrain-surfaces-v2";
                 OutputSnapshot? terrainOutput = null;
                 string terrainTiles = Path.Combine(job.Folder, TerrainTiles);
                 terrainResult = job.Run(StageIds.Terrain, terrainFingerprint, () => TerrainGeneration.RunWithCheckpoints(terrain,

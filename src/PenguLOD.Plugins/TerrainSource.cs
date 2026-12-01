@@ -15,7 +15,7 @@ namespace PenguLOD.Plugins;
 internal sealed class TerrainSource
 {
     internal sealed record Layer(string Texture, string? Normal, int Quadrant, int Order, float[]? Opacity, string? Occlusion = null);
-    internal sealed record Cell(float[] Heights, Vector3[]? Colors, Layer[] Layers)
+    private sealed record CellPaint(Vector3[]? Colors, Layer[] Layers)
     {
         internal Layer?[] Bases { get; } = Enumerable.Range(0, 4).Select(q => Layers.FirstOrDefault(l => l.Quadrant == q && l.Opacity is null)).ToArray();
         internal Layer[][] Alpha { get; } = Enumerable.Range(0, 4).Select(q => Layers.Where(l => l.Quadrant == q && l.Opacity is not null).ToArray()).ToArray();
@@ -35,7 +35,8 @@ internal sealed class TerrainSource
     private readonly float? _defaultWater;
     private readonly CancellationToken _ct;
     // Filled by the constructor, then only read: forks share them.
-    internal readonly Dictionary<CellCoord, Cell> Cells;
+    internal readonly Dictionary<CellCoord, float[]> Cells;
+    private readonly Dictionary<CellCoord, CellPaint> _paint;
     internal readonly TerrainHeights Heights;
     private readonly Dictionary<CellCoord, float> _water;
     private readonly HashSet<CellCoord> _knownCells;
@@ -67,7 +68,7 @@ internal sealed class TerrainSource
         _materialSettings = parent._materialSettings; _materials = parent._materials.Fork(); _assets = parent._assets; _world = parent._world;
         _grid = parent._grid; _fallback = parent._fallback; _defaultLand = parent._defaultLand; _defaultWater = parent._defaultWater; _ct = parent._ct;
         Cells = parent.Cells; Heights = parent.Heights; _water = parent._water; _knownCells = parent._knownCells; _meshes = parent._meshes;
-        _defaultHeightCells = parent._defaultHeightCells;
+        _defaultHeightCells = parent._defaultHeightCells; _paint = parent._paint;
         HasLodWater = parent.HasLodWater;
     }
     /// <summary>Starts a tile: what it uses is then reported for that tile alone.</summary>
@@ -78,20 +79,10 @@ internal sealed class TerrainSource
         bool fillUncoveredLand = false, bool substituteMissingTextures = false, TerrainTextures? sharedTextures = null, TerrainRecords? records = null)
     {
         records ??= TerrainRecords.Read(game, ct, new HashSet<FormKey> { world.FormKey });
-        Cells = []; Heights = new(); _water = []; _knownCells = []; _meshes = new();
+        Cells = []; _paint = []; Heights = new(); _water = []; _knownCells = []; _meshes = new();
         if (fillUncoveredLand) (_defaultLand, _defaultWater) = TerrainInputs.Defaults(world);
         var landscapes = records.Land(world.FormKey);
-        _defaultHeightCells = [];
-        if (fallback && _defaultLand.HasValue && world.Parent?.Flags.HasFlag(WorldspaceParent.Flag.UseLandData) != true
-            && landscapes.Any(entry => entry.Land.VertexHeightMap is not null))
-        {
-            // A CELL can paint textures without supplying any terrain geometry. Old BTRs can contain deep flat pits here.
-            // Preserve baked coverage when a LAND declares geometric data, even if its height payload was stripped.
-            _defaultHeightCells.UnionWith(records.Cells(world.FormKey).Select(entry => entry.Coord));
-            _defaultHeightCells.ExceptWith(landscapes.Where(entry => entry.Land.VertexHeightMap is not null
-                || entry.Land.VertexNormals is not null || entry.Land.Flags?.HasFlag(Landscape.Flag.VertexNormalsHeightMap) == true)
-                .Select(entry => entry.Coord));
-        }
+        _defaultHeightCells = records.DefaultHeightCells(world, _defaultLand.HasValue);
         var textures = new Dictionary<FormKey, LandTextures?>();
         _season = season; _defaultDiffuse = defaultDiffuse; _assets = assets; _world = grid.Worldspace; _grid = grid; _fallback = fallback; _ct = ct;
         _defaultNormal = defaultNormal; _materialSettings = materials ?? new(); _materialSettings.Validate();
@@ -100,10 +91,14 @@ internal sealed class TerrainSource
         foreach (var (coord, land) in landscapes)
         {
             ct.ThrowIfCancellationRequested();
-            if (land.VertexHeightMap is not { } vh) continue;
             if (!grid.IsInsideGrid(coord)) continue;
-            var h = TerrainHeights.Decode(vh.Offset, (x,y) => vh.HeightMap[x,y]);
-            if (h.Any(v => !float.IsFinite(v))) throw new InvalidDataException($"Invalid LAND heights in {_world} {coord}.");
+            if (land.VertexHeightMap is { } vh)
+            {
+                var h = TerrainHeights.Decode(vh.Offset, (x,y) => vh.HeightMap[x,y]);
+                if (h.Any(v => !float.IsFinite(v))) throw new InvalidDataException($"Invalid LAND heights in {_world} {coord}.");
+                Cells[coord] = h; Heights.Set(_world, coord.X, coord.Y, h);
+            }
+            else if (!_defaultHeightCells.Contains(coord)) continue;
             var layers = new List<Layer>();
             foreach (var layer in land.Layers)
             {
@@ -137,7 +132,7 @@ internal sealed class TerrainSource
                 colors = new Vector3[33*33];
                 for(int y=0;y<33;y++) for(int x=0;x<33;x++) { var c=vclr[x,y]; colors[y*33+x]=new Vector3(c.X,c.Y,c.Z)/255; }
             }
-            Cells[coord] = new(h, colors, layers.OrderBy(l=>l.Order).ToArray()); Heights.Set(_world, coord.X, coord.Y, h);
+            _paint[coord] = new(colors, layers.OrderBy(l=>l.Order).ToArray());
         }
         foreach (var (coord, hasWater, waterHeight) in records.Cells(world.FormKey))
         {
@@ -182,11 +177,11 @@ internal sealed class TerrainSource
     private float? LandVertex(int gx,int gy)
     {
         int cx=gx>>5,cy=gy>>5; // signed shift is floor division by 32, including negative coordinates
-        if(Cells.TryGetValue(new(cx,cy),out var cell))return cell.Heights[(gy-cy*32)*33+gx-cx*32];
+        if(Cells.TryGetValue(new(cx,cy),out var cell))return cell[(gy-cy*32)*33+gx-cx*32];
         // Match TerrainHeights.VertexAt's north/east ownership, including the outermost LAND border.
         for(int dy=0;dy>=-1;dy--)for(int dx=0;dx>=-1;dx--)
             if((dx==0||gx%32==0)&&(dy==0||gy%32==0)&&Cells.TryGetValue(new(cx+dx,cy+dy),out cell))
-                return cell.Heights[(gy-(cy+dy)*32)*33+gx-(cx+dx)*32];
+                return cell[(gy-(cy+dy)*32)*33+gx-(cx+dx)*32];
         return null;
     }
     private float? FallbackHeight(float x,float y, bool water = false)
@@ -286,9 +281,9 @@ internal sealed class TerrainSource
     internal TerrainSample Surface(float x,float y,float footprint,float repeats,float colorStrength)
     {
         var coord=CellCoord.FromWorld(x,y);
-        if(!Cells.TryGetValue(coord,out var cell))
+        if(!_paint.TryGetValue(coord,out var cell))
         {
-            if(_fallback) foreach(var level in TerrainLevels)
+            if(_fallback && !_defaultHeightCells.Contains(coord)) foreach(var level in TerrainLevels)
             {
                 var tile=_grid.QuadFor(coord,level); string path=TerrainInputs.ExistingTexture(tile);
                 if (_season is not null && _assets.Exists(path[..^4] + "." + _season + ".dds")) path = path[..^4] + "." + _season + ".dds";
@@ -396,6 +391,18 @@ internal sealed class TerrainRecords
     private readonly Dictionary<FormKey, List<(CellCoord Coord, bool HasWater, float? WaterHeight)>> _cells = [];
     internal IReadOnlyList<(CellCoord Coord, ILandscapeGetter Land)> Land(FormKey world) => _land.GetValueOrDefault(world) ?? [];
     internal IReadOnlyList<(CellCoord Coord, bool HasWater, float? WaterHeight)> Cells(FormKey world) => _cells.GetValueOrDefault(world) ?? [];
+
+    internal HashSet<CellCoord> DefaultHeightCells(IWorldspaceGetter world, bool fill)
+    {
+        var land = Land(world.FormKey);
+        if (!fill || world.Parent?.Flags.HasFlag(WorldspaceParent.Flag.UseLandData) == true
+            || !land.Any(entry => entry.Land.VertexHeightMap is not null)) return [];
+        // A CELL may paint the default plane. LAND that declares stripped geometry still relies on the baked assets.
+        var cells = Cells(world.FormKey).Select(entry => entry.Coord).ToHashSet();
+        cells.ExceptWith(land.Where(entry => entry.Land.VertexHeightMap is not null || entry.Land.VertexNormals is not null
+            || entry.Land.Flags?.HasFlag(Landscape.Flag.VertexNormalsHeightMap) == true).Select(entry => entry.Coord));
+        return cells;
+    }
 
     internal static TerrainRecords Read(GameContext game, CancellationToken ct, IReadOnlySet<FormKey> worlds)
     {

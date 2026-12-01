@@ -1,5 +1,6 @@
 using Mutagen.Bethesda;
 using Mutagen.Bethesda.Plugins;
+using Mutagen.Bethesda.Plugins.Records;
 using Mutagen.Bethesda.Skyrim;
 using PenguLOD.Core.World;
 using PenguLOD.Meshes;
@@ -54,6 +55,80 @@ public sealed class TerrainInputTests
         Assert.Equal(expected, source.Height(-4096, 0));     // North-east corner of the empty CELL
         Assert.Equal(-4684f, source.Height(-2048, -2048));   // Unrecorded cell with existing BTR
         Assert.Equal(0f, source.Height(-8192, -2048));       // Shared vertex supplied by authored LAND
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void RecordedDefaultPlanesUseTheirOwnPaintAndUnrecordedCellsKeepBakedColor(bool fill)
+    {
+        using var f = new TerrainFixture(missingCell: true, editMod: mod =>
+        {
+            var row = Cells(mod).Where(c => c.Grid!.Point.Y == -1);
+            row.Single(c => c.Grid!.Point.X == -3).Landscape = null;
+            var paint = row.Single(c => c.Grid!.Point.X == -2).Landscape!;
+            paint.VertexHeightMap = null; paint.Flags = Landscape.Flag.Layers;
+            var bottomLeft = paint.Layers.Single(l => (int)l.Header!.Quadrant == 0);
+            paint.Layers.Clear(); paint.Layers.Add(bottomLeft);
+        });
+        BlueDefault(f);
+        TextureFixture.Put(f.Textures.Data, @"meshes\terrain\FixtureWorld\FixtureWorld.4.-4.-4.btr",
+            TerrainTileBuilder.Build(new("FixtureWorld", LodLevel.Lod4, -4, -4), (_, _) => -4000, (_, _) => null).Bytes);
+        TextureFixture.Put(f.Textures.Data, @"textures\terrain\FixtureWorld\FixtureWorld.4.-4.-4.dds", TextureFixture.Solid(0, 220, 0));
+        TerrainGeneration.Run(f.Request with { FillUncoveredLand = fill });
+        var tile = Tile(f);
+        int DominantChannel(int x, int y)
+        {
+            int offset = (y * tile.Width + x) * 4;
+            return Enumerable.Range(0, 3).MaxBy(c => tile.Pixels[offset + c]);
+        }
+        Assert.Equal(fill ? 2 : 1, DominantChannel(24, 8));  // no LAND
+        Assert.Equal(fill ? 0 : 1, DominantChannel(36, 12)); // painted quadrant
+        Assert.Equal(fill ? 2 : 1, DominantChannel(44, 4));  // unpainted quadrant
+        Assert.Equal(1, DominantChannel(56, 8));              // baked-only cell
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SparsePaintNeedsDefaultTextureEvenWhenAllQuadrantsHaveALayer(bool opaque)
+    {
+        using var f = new TerrainFixture(editMod: mod =>
+        {
+            var paint = Cells(mod).Single(c => c.Grid!.Point.X == -2 && c.Grid.Point.Y == -1).Landscape!;
+            paint.Flags = Landscape.Flag.Layers; paint.VertexHeightMap = null;
+            var texture = paint.Layers[0].Header!.Texture.FormKey;
+            paint.Layers.Clear();
+            for (int q = 0; q < 4; q++)
+            {
+                var layer = new AlphaLayer { Header = new LayerHeader { Quadrant = (Quadrant)q }, AlphaLayerData = [] };
+                layer.Header.Texture.SetTo(texture);
+                for (ushort index = 0; index < (opaque ? 289 : 12); index++)
+                    layer.AlphaLayerData.Add(new AlphaLayerData { Position = index, Opacity = 1 });
+                paint.Layers.Add(layer);
+            }
+        });
+        using var game = GameContext.Open(f.Game);
+        var issues = TerrainInputs.Check(game, game.BuildAssets(_ => true), f.Request);
+        Assert.Equal(!opaque, issues.Any(i => i.Code == TerrainInputs.MissingDefaultTexture));
+        if (opaque) Assert.Single(TerrainGeneration.Run(f.Request).Tiles);
+    }
+
+    [Fact]
+    public void PreflightChecksTextureOnlyLandWhenItsPaintWillBeUsed()
+    {
+        using var f = new TerrainFixture(editMod: mod =>
+        {
+            var paint = Cells(mod).Single(c => c.Grid!.Point.X == -2 && c.Grid.Point.Y == -1).Landscape!;
+            paint.Flags = Landscape.Flag.Layers; paint.VertexHeightMap = null;
+            foreach (var layer in paint.Layers) layer.Header!.Texture.SetTo(new FormKey(mod.ModKey, 0xABCDE));
+        });
+        using var game = GameContext.Open(f.Game);
+        var assets = game.BuildAssets(_ => true);
+        var request = f.Request with { SubstituteMissingTextures = false };
+        Assert.Contains(TerrainInputs.Check(game, assets, request), i => i.Code == TerrainInputs.UnresolvedTexture && i.Blocking);
+        Assert.DoesNotContain(TerrainInputs.Check(game, assets, request with { FillUncoveredLand = false }),
+            i => i.Code == TerrainInputs.UnresolvedTexture);
     }
 
     [Theory]

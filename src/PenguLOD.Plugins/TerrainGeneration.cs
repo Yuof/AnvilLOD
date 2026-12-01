@@ -109,15 +109,13 @@ public static class TerrainGeneration
         var worlds=WorldspaceNames.Read(game, Warn).Values.Where(w=>!w.IsDeleted && w.EditorID is {} id && (wanted is null||wanted.Contains(id))).ToArray();
         // Every missing input is found before the first tile, so one run reports them all.
         progress?.Report("Checking landscape textures and terrain coverage...");
-        var inputIssues=TerrainInputs.Check(game,assets,request,ct);
+        var records=TerrainRecords.Read(game,ct,worlds.Select(w=>w.FormKey).ToHashSet());
+        var inputIssues=TerrainInputs.Check(game,assets,request,ct,records);
         if(inputIssues.Where(i=>i.Blocking).ToArray() is {Length:>0} blocking)throw new InvalidDataException(TerrainInputs.Describe(blocking));
         var materialReports = new HashSet<TerrainMaterialReport>();
         var timings=new Dictionary<string,double>();int built=0,reused=0;
         // Decoded once for the run: worldspaces share most of their landscape textures.
         var textures=new TerrainTextures(assets,ct);
-        // Found once for the run, not once per worldspace and season.
-        progress?.Report("Reading landscape and cell records...");
-        var records=TerrainRecords.Read(game,ct,worlds.Select(w=>w.FormKey).ToHashSet());
         void Warn(string s){warnings.Add(s);progress?.Report("WARNING: "+s);}
         foreach(var issue in inputIssues)Warn(issue.Message);
         var seasons = request.Seasons ? SeasonalAssets.Read(game,assets,"LandTextures",request.SeasonsStrict,Warn,PenguLOD.Core.Lod.SeasonSwaps.Selection(request.OnlySeasons)) : new Dictionary<string,Dictionary<Mutagen.Bethesda.Plugins.FormKey,Mutagen.Bethesda.Plugins.FormKey>>();
