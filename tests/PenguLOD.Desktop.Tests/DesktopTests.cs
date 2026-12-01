@@ -40,10 +40,10 @@ public sealed class DesktopTests : IDisposable
     private static Button FindButton(MainWindow w, string text) => w.GetVisualDescendants().OfType<Button>().Single(b => b.Content as string == text);
     private static void Click(MainWindow w, string text)
     { w.UpdateLayout(); Dispatcher.UIThread.RunJobs(); FindButton(w, text).RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Dispatcher.UIThread.RunJobs(); }
-    private static async Task WaitFor(Func<bool> condition)
+    private static async Task WaitFor(Func<bool> condition, int timeoutSeconds = 15)
     {
         var watch = System.Diagnostics.Stopwatch.StartNew();
-        while (!condition() && watch.Elapsed < TimeSpan.FromSeconds(15))
+        while (!condition() && watch.Elapsed < TimeSpan.FromSeconds(timeoutSeconds))
             await Task.Delay(20, TestContext.Current.CancellationToken);
         Assert.True(condition(), "Timed out waiting for the UI job.");
     }
@@ -815,8 +815,11 @@ public sealed class DesktopTests : IDisposable
         {
             Assert.True(watch.Elapsed < TimeSpan.FromSeconds(1), $"Button blocked for {watch.Elapsed}.");
             Console.WriteLine($"Combined-job handler returned in {watch.Elapsed.TotalMilliseconds:F1} ms.");
-            await WaitFor(() => window.Status.StartsWith("Verifying generated grass cache:") || window.Status.StartsWith("Locating generated grass cache:"));
-            Assert.True(window.Busy); Assert.True(FindButton(window, "Cancel job").IsEffectivelyEnabled);
+            // A real profile can inventory hundreds of thousands of files before grass verification begins.
+            await WaitFor(() => job.IsCompleted || window.Status.StartsWith("Verifying generated grass cache:")
+                || window.Status.StartsWith("Locating generated grass cache:"), timeoutSeconds: 120);
+            Assert.True(window.Busy, $"Grass verification ended before cancellation: {window.Status}");
+            Assert.True(FindButton(window, "Cancel job").IsEffectivelyEnabled);
             await Dispatcher.UIThread.InvokeAsync(() => Console.WriteLine("UI responded during existing-cache verification."));
             watch.Restart(); Click(window, "Cancel job");
             await job.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
