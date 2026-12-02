@@ -45,6 +45,7 @@ These can be added to a `--settings` or `--request` run:
 | `--no-resume` | Run every stage again instead of reusing finished ones |
 | `--no-preflight` | Skip the setup check |
 | `--verify-source-contents` | Read every source file in full when deciding what can be reused |
+| `--zip-outputs` | Create a compressed mod manager ZIP beside each selected stage output after a successful run. |
 | `--expand-output-scope` | Keep the worldspaces and levels already in an output folder |
 | `--keep-previous <n>` | Previous copies of each output to keep, 0 to 100 (default 1) |
 | `--previous-days <n>` | Days a previous copy is kept after it was replaced, 0 to 3650 (default 14). 0 sets no limit |

@@ -6,6 +6,7 @@ Versions follow SemVer. Alpha and beta versions are pre-releases.
 
 Regenerate terrain and object LOD to apply the terrain, cutout and worldspace fixes.
 
+- Added optional per-output ZIP archives for mod manager installation after generation.
 - Fixed solid squares on cutout object LOD, including snow on the Forgotten Vale lake.
 - Fixed a load-order scan stopping on unreadable quest script data. The log identifies the affected quest and plugin.
 - Fixed stale baked terrain creating trenches and rectangular colour changes around exterior cells with missing heights or texture-only landscape records.

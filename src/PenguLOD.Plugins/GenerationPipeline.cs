@@ -8,7 +8,7 @@ namespace PenguLOD.Plugins;
 
 public sealed record GenerationPipelineRequest(GrassGenerationRequest? Grass = null, TextureGenerationRequest? Textures = null,
     ScanRequest? Lod = null, bool Resume = true, bool VerifySourceContents = false, TerrainGenerationRequest? Terrain = null, bool Preflight = true, string TextureCompute = "Cpu", bool ExpandOutputScope = false,
-    int KeepPrevious = OutputRetention.Default, int PreviousDays = OutputRetention.DefaultDays);
+    int KeepPrevious = OutputRetention.Default, int PreviousDays = OutputRetention.DefaultDays, bool ZipOutputs = false);
 public sealed record LodStageReceipt(string OutputFolder, int Files, int BlocksWritten, int BlocksUnchanged,
     long Triangles, IReadOnlyList<string> Warnings, string? PreviousOutput,
     Lod4TreeCoverage? Lod4Trees = null, long? SkippedMissingMesh = null);
@@ -16,6 +16,7 @@ public sealed record GenerationPipelineResult(string JobFolder, PipelineInputSna
     GrassGenerationResult? Grass, TextureGenerationResult? Textures, LodStageReceipt? LodReceipt, ScanSummary? Lod,
     string? FailedStage, string? Error, TerrainGenerationResult? Terrain = null, DiagnosticReport? Diagnostics = null, IReadOnlyList<SeasonalOutputCoverage>? Seasons = null)
 {
+    public IReadOnlyList<string> Archives { get; init; } = [];
     public bool Success => Error is null;
 }
 
@@ -97,6 +98,7 @@ public static class GenerationPipeline
         GrassGenerationResult? grassResult = null; TextureGenerationResult? textureResult = null;
         TerrainGenerationResult? terrainResult = null; DiagnosticReport? diagnostics = null;
         ScanSummary? summary = null; LodStageReceipt? receipt = null;
+        var archives = new List<string>();
         string? active = null, error = null; IReadOnlyList<SeasonalOutputCoverage>? seasonalOutput = null;
         string Fingerprint<T>(T value, params string?[] extra) => (value is GrassGenerationRequest ? "PenguLOD-output-v1|" : "PenguLOD-output-v2:" + typeof(T).Name + "|") + inputs.Fingerprint + (value is GrassGenerationRequest ? "" : "|compute:" + request.TextureCompute) + "|" + JsonSerializer.Serialize(value)
             + "|" + PipelineInputs.ExternalFingerprint(extra, request.VerifySourceContents, ct);
@@ -220,6 +222,16 @@ public static class GenerationPipeline
                 File.WriteAllText(Path.Combine(job.Folder,"seasonal-output.json"),JsonSerializer.Serialize(seasonalOutput,PersistentPipeline.Json));
                 foreach(var season in seasonalOutput) progress?.Report($"{season.Season} output: {season.TerrainTiles} terrain tiles, {season.ObjectBlocks} object blocks, {season.TreeBlocks} tree blocks, {season.GrassCells} grass cells.");
             }
+            if (request.ZipOutputs)
+            {
+                active = "zip-outputs";
+                foreach (var stage in job.Journal.Stages)
+                {
+                    string archive = OutputArchive.Write(stage, progress, ct);
+                    archives.Add(archive);
+                    progress?.Report("Created install ZIP: " + archive);
+                }
+            }
             active = null;
         }
         catch (Exception e) when (e is not OperationCanceledException)
@@ -230,7 +242,7 @@ public static class GenerationPipeline
             error = plain ?? e.Message;
             progress?.Report("Pipeline stopped at " + active + ": " + (plain ?? e.ToString()));
         }
-        return new(job.Folder, inputs, job.Journal, grassResult, textureResult, receipt, summary, active, error, terrainResult, diagnostics, seasonalOutput);
+        return new(job.Folder, inputs, job.Journal, grassResult, textureResult, receipt, summary, active, error, terrainResult, diagnostics, seasonalOutput) { Archives = archives };
 
         OutputSnapshot Record(string id, string folder, OutputSnapshot snapshot, bool complete = true)
         {

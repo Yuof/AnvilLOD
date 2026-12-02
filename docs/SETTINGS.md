@@ -172,6 +172,7 @@ file** on **Game & resources**.
 | --- | --- |
 | Check setup before generation | Checks missing inputs, output conflicts and other blocking problems. On by default. |
 | Reuse completed stages | Reuses successful stages when settings, inputs and output checks match. On by default. |
+| Create mod manager ZIPs | Off by default. After all selected stages succeed, writes a ZIP beside each selected output, including reused stages. Install the ZIP directly in your mod manager. Archives keep the Data-relative layout, receipts and runtime INI. MO2’s meta.ini stays in the output folder. A preview ZIP contains only the preview output. Later runs replace ZIPs created by PenguLOD. |
 | Keep existing worlds and levels | Expands a partial run when needed to preserve the current output's coverage. Off by default. **Review output scope** shows the additional work. Use a new folder for an isolated test. |
 | Previous outputs to keep | How many replaced copies of each output are kept beside it, in folders with a `.previous-` suffix. 1 by default. 0 keeps none. |
 | Days to keep previous outputs | A previous output is removed this many days after it was replaced, when a run starts or PenguLOD opens. 14 by default. 0 sets no limit. |

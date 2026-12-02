@@ -31,6 +31,7 @@ public sealed partial class MainWindow
         new Expander { Header = "Run options", HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch, Content = Stack(12,
             Check("Check setup before generation", nameof(DesktopSettings.PipelinePreflight)),
             Help(Check("Reuse completed stages", nameof(DesktopSettings.ResumeCompletedStages)), "Completed output is checked before reuse. Changed inputs or settings trigger a rebuild."),
+            Help(Check("Create mod manager ZIPs", nameof(DesktopSettings.ZipOutputs)), "After a successful run, save one installable ZIP beside each generated output folder."),
             Help(Check("Keep existing worlds and levels", nameof(DesktopSettings.ExpandOutputScope)), "Expands the run when needed to preserve the existing output's coverage."),
             Help(Number("Previous outputs to keep", nameof(DesktopSettings.KeepPreviousOutputs), 0, PenguLOD.Core.Pipeline.OutputRetention.Maximum),
                 "Each publication moves the replaced output beside the new one (\".previous-\" folders). Older copies beyond this number are removed. 0 keeps none."),
@@ -111,10 +112,12 @@ public sealed partial class MainWindow
                     _pipelineSummary.Text += $"\nThe scan skipped {receipt.SkippedMissingMesh:N0} references with missing meshes.";
                 UpdatePresetStatus();
             }
+            foreach (string archive in result.Archives) _pipelineSummary.Text += "\nCreated ZIP: " + archive;
             Save();
             if (!result.Success)
             {
-                _status.Text = result.Error?.Contains("No matching LOD worldspaces", StringComparison.Ordinal) == true
+                _status.Text = result.FailedStage == "zip-outputs" ? "Generation complete; ZIP creation failed"
+                    : result.Error?.Contains("No matching LOD worldspaces", StringComparison.Ordinal) == true
                     ? "No matching worldspaces; previous LOD preserved"
                     : result.Grass is not null ? "Grass complete; later stage failed"
                     : result.Textures is { Published: false } ? "Textures not published" : title + " failed";
