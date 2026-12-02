@@ -31,7 +31,7 @@ public sealed partial class MainWindow
         new Expander { Header = "Run options", HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch, Content = Stack(12,
             Check("Check setup before generation", nameof(DesktopSettings.PipelinePreflight)),
             Help(Check("Reuse completed stages", nameof(DesktopSettings.ResumeCompletedStages)), "Completed output is checked before reuse. Changed inputs or settings trigger a rebuild."),
-            Help(Check("Create mod manager ZIPs", nameof(DesktopSettings.ZipOutputs)), "After a successful run, save one installable ZIP beside each generated output folder."),
+            Help(Check("ZIP Output", nameof(DesktopSettings.ZipOutputs)), "After a successful run, save one installable ZIP beside each generated output folder."),
             Help(Check("Keep existing worlds and levels", nameof(DesktopSettings.ExpandOutputScope)), "Expands the run when needed to preserve the existing output's coverage."),
             Help(Number("Previous outputs to keep", nameof(DesktopSettings.KeepPreviousOutputs), 0, PenguLOD.Core.Pipeline.OutputRetention.Maximum),
                 "Each publication moves the replaced output beside the new one (\".previous-\" folders). Older copies beyond this number are removed. 0 keeps none."),
