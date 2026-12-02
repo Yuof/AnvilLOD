@@ -20,6 +20,31 @@ public sealed class TextureGenerationTests
     [InlineData(@"/textures/absolute.dds")]
     public void RecipePathsCannotEscapeOutput(string path) => Assert.ThrowsAny<Exception>(() => TextureRecipe.AssetPath(path));
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TreeBillboardUsesTheDefiningPluginAndTheWinningModel(bool light)
+    {
+        using var f = new TextureFixture();
+        var owner = new SkyrimMod(ModKey.FromNameAndExtension("Owner.esp"), SkyrimRelease.SkyrimSE) { IsSmallMaster = light };
+        var tree = owner.Trees.AddNew(); tree.EditorID = "OwnedTree"; tree.Model = new Model { File = @"trees\absent.nif" };
+        var pine = owner.Statics.AddNew(); pine.MajorFlags |= Static.MajorFlag.HasTreeLOD;
+        pine.Model = new Model { File = @"trees\oldstatic.nif" };
+        owner.WriteToBinary(Path.Combine(f.Data, "Owner.esp"));
+        var patch = new SkyrimMod(ModKey.FromNameAndExtension("Override.esp"), SkyrimRelease.SkyrimSE);
+        patch.Trees.GetOrAddAsOverride(tree).Model = new Model { File = @"trees\testtree.nif" };
+        patch.Statics.GetOrAddAsOverride(pine).Model = new Model { File = @"trees\testtree.nif" };
+        patch.WriteToBinary(Path.Combine(f.Data, "Override.esp"));
+        File.WriteAllText(f.Plugins, "*Owner.esp\n*Override.esp\n");
+        var result = TextureGeneration.Run(f.Request with { Trees = true, Stitched = false });
+        Assert.True(result.Published);
+        string file = $@"textures\terrain\lodgen\owner.esp\testtree_{tree.FormKey.ID:x8}.dds";
+        Assert.True(File.Exists(GamePath.ToFileSystemPath(f.Output, file)));
+        string staticFile = $@"textures\terrain\lodgen\owner.esp\testtree_{pine.FormKey.ID:x8}.dds";
+        Assert.True(File.Exists(GamePath.ToFileSystemPath(f.Output, staticFile)));
+        Assert.False(Directory.Exists(GamePath.ToFileSystemPath(f.Output, @"textures\terrain\lodgen\override.esp")));
+    }
+
     [Fact]
     public void CroppedFractionalTilesAndGammaMultipliersMatchRecipeSemantics()
     {

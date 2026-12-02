@@ -35,11 +35,11 @@ public sealed class SettingsBehaviorTests : IDisposable
         using var f = new TextureFixture();
         var s = new DesktopSettings { SourceMode = "Data folder / Vortex", GameFolder = f.Data, PluginsFile = f.Plugins,
             TextureGenOutput = Path.Combine(f.Root, "textures"), TerrainOutput = Path.Combine(f.Root, "terrain"),
-            PipelinePreflight = false, TextureCompute = "Auto", ExpandOutputScope = true, ResumeCompletedStages = false, VerifySourceContents = true };
+            PipelinePreflight = false, TextureCompute = "Auto", ExpandOutputScope = true, ResumeCompletedStages = false, ZipOutputs = true, VerifySourceContents = true };
         foreach (var request in new[] { RequestFactory.Stages(s, textures: true), RequestFactory.Stages(s, terrain: true) })
         {
             Assert.False(request.Preflight); Assert.Equal("Auto", request.TextureCompute); Assert.True(request.ExpandOutputScope);
-            Assert.False(request.Resume); Assert.True(request.VerifySourceContents);
+            Assert.False(request.Resume); Assert.True(request.VerifySourceContents); Assert.True(request.ZipOutputs);
         }
         s.PipelineGrass = false; s.PipelineTextures = true; s.PipelineTerrain = false; s.PipelineLod = false;
         Assert.Equal(JsonSerializer.Serialize(RequestFactory.Stages(s, textures: true)), JsonSerializer.Serialize(RequestFactory.Pipeline(s)));

@@ -31,6 +31,7 @@ public sealed partial class MainWindow
         new Expander { Header = "Run options", HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch, Content = Stack(12,
             Check("Check setup before generation", nameof(DesktopSettings.PipelinePreflight)),
             Help(Check("Reuse completed stages", nameof(DesktopSettings.ResumeCompletedStages)), "Completed output is checked before reuse. Changed inputs or settings trigger a rebuild."),
+            Help(Check("ZIP Output", nameof(DesktopSettings.ZipOutputs)), "After a successful run, save one installable ZIP beside each generated output folder."),
             Help(Check("Keep existing worlds and levels", nameof(DesktopSettings.ExpandOutputScope)), "Expands the run when needed to preserve the existing output's coverage."),
             Help(Number("Previous outputs to keep", nameof(DesktopSettings.KeepPreviousOutputs), 0, PenguLOD.Core.Pipeline.OutputRetention.Maximum),
                 "Each publication moves the replaced output beside the new one (\".previous-\" folders). Older copies beyond this number are removed. 0 keeps none."),
@@ -76,6 +77,8 @@ public sealed partial class MainWindow
                 File.WriteAllText(Path.Combine(folder, "texture-report.json"), JsonSerializer.Serialize(textures, PersistentPipeline.Json));
                 _lastTextureGeneration = textures; _textureGenResults.ItemsSource = textures.Items;
                 _textureGenSummary.Text = $"{textures.Files:N0} files · {textures.Errors:N0} failures · {textures.Warnings.Count:N0} warnings";
+                int skipped = textures.Items.Count(i => i.Status == "Skipped");
+                if (skipped > 0) _pipelineSummary.Text += $"\nTexture generation skipped {skipped:N0} items.";
                 if (textures.Published) _settings.UseGeneratedTextures = string.IsNullOrWhiteSpace(snapshot.TextureGenFilter);
             }
             if (result.Terrain is { } terrain)
@@ -87,16 +90,34 @@ public sealed partial class MainWindow
                     ? $"{performance.BuiltTiles} tiles generated · {performance.ReusedTiles} tiles restored · {performance.Timings.GetValueOrDefault("terrain-sampling"):F2}s sampling · {performance.Timings.GetValueOrDefault("terrain-encoding"):F2}s encoding."
                     : $"{terrain.Seconds:F1}s generation.";
                 _terrainSummary.Text = $"{terrain.Tiles.Count:N0} terrain tiles · {terrain.Warnings.Count:N0} warnings.\n{detail}\nPrevious output: {terrain.PreviousOutput ?? "none"}";
+                if (terrain.DefaultTextureInputs is > 0)
+                    _pipelineSummary.Text += $"\nTerrain used the default landscape texture for {terrain.DefaultTextureInputs:N0} missing inputs across the selected worlds and seasons.";
                 File.WriteAllText(Path.Combine(folder, "terrain-report.json"), JsonSerializer.Serialize(terrain, PersistentPipeline.Json));
             }
             if (result.Lod is { } summary)
             { ScanReport.Write(Path.Combine(folder, "scan-report.json"), summary, elapsed); ShowSummary(summary); }
-            else if (result.LodReceipt is { } receipt)
-                _counts.Text = $"Reused completed LOD: {receipt.Files:N0} verified files. See the saved job for its generation report.";
+            if (result.LodReceipt is { } receipt)
+            {
+                string verified = $"{receipt.Files:N0} LOD output files verified · {receipt.Warnings.Count:N0} LOD warnings.";
+                _pipelineSummary.Text += "\n" + verified;
+                if (result.Lod is null) _counts.Text = "Reused completed LOD. " + verified;
+                _lastLod4Trees = receipt.Lod4Trees;
+                if (_lastLod4Trees is { } trees)
+                {
+                    string coverage = DescribeLod4Trees(trees);
+                    _pipelineSummary.Text += "\n" + coverage;
+                    _counts.Text += "\n" + coverage;
+                }
+                if (receipt.SkippedMissingMesh is > 0)
+                    _pipelineSummary.Text += $"\nThe scan skipped {receipt.SkippedMissingMesh:N0} references with missing meshes.";
+                UpdatePresetStatus();
+            }
+            foreach (string archive in result.Archives) _pipelineSummary.Text += "\nCreated ZIP: " + archive;
             Save();
             if (!result.Success)
             {
-                _status.Text = result.Error?.Contains("No matching LOD worldspaces", StringComparison.Ordinal) == true
+                _status.Text = result.FailedStage == "zip-outputs" ? "Generation complete; ZIP creation failed"
+                    : result.Error?.Contains("No matching LOD worldspaces", StringComparison.Ordinal) == true
                     ? "No matching worldspaces; previous LOD preserved"
                     : result.Grass is not null ? "Grass complete; later stage failed"
                     : result.Textures is { Published: false } ? "Textures not published" : title + " failed";

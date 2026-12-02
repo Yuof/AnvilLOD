@@ -25,6 +25,54 @@ public class OcclusionStageTests
     }
 
     [Fact]
+    public void DuplicateWorldspaceNamesUseTheHigherPriorityFormForLandAndOcclusion()
+    {
+        using var f = new TerrainFixture();
+        var patch = new SkyrimMod(ModKey.FromNameAndExtension("Twin.esp"), SkyrimRelease.SkyrimSE);
+        var twin = patch.Worldspaces.AddNew(); twin.EditorID = "fixtureWORLD";
+        patch.WriteToBinary(Path.Combine(f.Textures.Data, "Twin.esp"));
+        File.AppendAllText(f.Textures.Plugins, "\n*Twin.esp\n");
+        using var game = GameContext.Open(f.Game);
+        var warnings = new List<string>();
+        Assert.Equal(twin.FormKey, WorldspaceNames.Read(game, warnings.Add)["FixtureWorld"].FormKey);
+        var menuEntry = Assert.Single(WorldspaceCatalog.List(f.Game), w => w.EditorId.Equals("FixtureWorld", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal("Twin.esp", menuEntry.Plugin);
+        Assert.Contains(warnings, w => w.Contains("Twin.esp") && w.Contains("Skyrim.esm"));
+        var terrain = TerrainReader.Read(game, ["FixtureWorld"]);
+        Assert.Empty(terrain.Heights.CellsOf("FixtureWorld"));
+        var childCopies = ChildWorldCopies.FromFiles(new Dictionary<string, Func<string>>
+        {
+            ["DynDOLOD_SSE_childworld_FixtureWorld.ini"] = () => "[Tamriel]\nScanParent=1\nBounds=0,0,4,4"
+        }, [], LodPreset.High);
+        var scan = new MutagenReferenceScanner(game, game.BuildAssets(), childCopies: childCopies)
+            .Scan(new(Worldspaces: ["FixtureWorld"], ParentCopies: true));
+        var region = Assert.Single(scan.ParentCopyStats!.Regions!);
+        Assert.Equal(twin.FormKey.ModKey.FileName.String, region.WorldPlugin);
+        Assert.Empty(region.ChildCells);
+        Assert.Empty(region.LandCells!);
+        var result = OcclusionStage.Run(game, terrain.Heights, new Dictionary<string, LodGrid>(), [], null, game.BuildAssets(),
+            Path.Combine(f.Root, "occlusion"), new(), null, warnings.Add, default);
+        Assert.Equal(0, result.Cells);
+    }
+
+    [Fact]
+    public void WinningWorldNameAndWaterAreUsedWhenTheCellHasNoExplicitWaterHeight()
+    {
+        FormKey key = default;
+        using var f = new TerrainFixture(editMod: mod => {
+            var world = mod.Worldspaces.Single(); key = world.FormKey;
+            foreach (var cell in world.SubCells[0].Items[0].Items) cell.WaterHeight = null;
+        });
+        var patch = new SkyrimMod(ModKey.FromNameAndExtension("Wet.esp"), SkyrimRelease.SkyrimSE);
+        patch.Worldspaces.Add(new Worldspace(key, SkyrimRelease.SkyrimSE) { EditorID = "RenamedWorld",
+            LandDefaults = new WorldspaceLandDefaults { DefaultWaterHeight = 2048, DefaultLandHeight = -2048 } });
+        patch.WriteToBinary(Path.Combine(f.Textures.Data, "Wet.esp"));
+        File.AppendAllText(f.Textures.Plugins, "\n*Wet.esp\n");
+        using var game = GameContext.Open(f.Game);
+        Assert.Equal(2048f, TerrainReader.Read(game, ["RenamedWorld"]).Heights.WaterAt("RenamedWorld", -9500, -9500));
+    }
+
+    [Fact]
     public void AnEarlierOcclusionPluginIsNotTheSourceOfCellData()
     {
         using var f = new TextureFixture();
@@ -136,35 +184,42 @@ public class OcclusionStageTests
         var outdoor = Statue(mod, @"test\house.nif"); var indoor = Statue(mod, @"test\house.nif"); var tiny = Statue(mod, @"test\pebble.nif");
         var bounded = Statue(mod, @"test\house.nif", empty: false); var noModel = Statue(mod, @"test\missing.nif");
         foreach (var s in new[] { outdoor, indoor, tiny, bounded, noModel }) mod.Statics.Add(s);
+        var door = mod.Doors.AddNew(); door.Model = new Model { File = @"test\house.nif" };
+        var movable = mod.MoveableStatics.AddNew(); movable.Model = new Model { File = @"test\house.nif" };
         mod.WriteToBinary(Path.Combine(f.Data, "Houses.esp"));
         File.WriteAllText(f.Plugins, "*Houses.esp\n");
 
         using var game = GameContext.Open(f.Game);
         var terrain = TerrainReader.Read(game, ["FixtureWorld"]);
         var grids = new Dictionary<string, LodGrid> { { "FixtureWorld", new("FixtureWorld", new(-64, -64, 128, 4, 32)) } };
-        var outdoors = new HashSet<FormKey> { outdoor.FormKey, tiny.FormKey, bounded.FormKey, noModel.FormKey };
+        var outdoors = new HashSet<FormKey> { outdoor.FormKey, tiny.FormKey, bounded.FormKey, noModel.FormKey, door.FormKey, movable.FormKey };
         var result = OcclusionStage.Run(game, terrain.Heights, grids, [], null, game.BuildAssets(), Path.Combine(f.Root, "occlusion"), new OcclusionSettings(Mode: "-Flat"), null, _ => { },
             default, outdoors);
-        Assert.Equal(new BoundsFixStage.Result(3, 1, 1, 1, 0, []), result.Bounds! with { LeftOutPlugins = [] });
+        Assert.Equal(5, result.Bounds!.Checked);
+        Assert.Equal(3, result.Bounds.Fixed);
+        Assert.Equal(1, result.Bounds.MeshNotFound);
+        Assert.Equal(1, result.Bounds.NoModel);
+        Assert.Equal(1, result.Bounds.TooSmall);
         using var written = SkyrimMod.CreateFromBinaryOverlay(result.Path!, SkyrimRelease.SkyrimSE);
         var fixedStatic = Assert.Single(written.Statics);
         Assert.Equal(outdoor.FormKey, fixedStatic.FormKey);
         Assert.Equal((new P3Int16(-150, -100, 0), new P3Int16(150, 100, 500)), (fixedStatic.ObjectBounds.First, fixedStatic.ObjectBounds.Second));
+        Assert.Equal(fixedStatic.ObjectBounds.Second, Assert.Single(written.Doors).ObjectBounds.Second);
+        Assert.Equal(fixedStatic.ObjectBounds.First, Assert.Single(written.MoveableStatics).ObjectBounds.First);
         string model = fixedStatic.Model!.File;
         Assert.EndsWith(@"test\house.nif", model, StringComparison.OrdinalIgnoreCase);                                   // the rest of the record is the winning one
         Assert.Contains(written.ModHeader.MasterReferences, m => m.Master.FileName == "Houses.esp");
     }
 
     [Fact]
-    public void StaticsThatWouldTakeTheOcclusionPluginOverTheMasterLimitAreLeftAloneAndReported()
+    public void EveryOutdoorStaticIsWrittenWhenOcclusionNeedsMultiplePlugins()
     {
         using var f = new TextureFixture();
         var (master, _) = HillyWorld();
         master.WriteToBinary(Path.Combine(f.Data, "Skyrim.esm"));
         TextureFixture.Put(f.Data, @"meshes\test\house.nif", LodNifWriter.Write("house", [TextureFixture.Card("house", @"textures\red.dds")]));
-        // One plugin more than the limit allows, each with one static with empty bounds. The first holds two, so it is taken first; the
-        // last ones in name order are left out.
-        var names = Enumerable.Range(0, BoundsFixStage.MaxMasters + 1).Select(i => $"Mod{i:D3}.esp").ToArray();
+        // Give the first master two records to check record identity across fragments.
+        var names = Enumerable.Range(0, SplitPluginWriter.MaxMasters + 1).Select(i => $"Mod{i:D3}.esp").ToArray();
         var outdoors = new HashSet<FormKey>();
         foreach (var name in names)
         {
@@ -180,13 +235,16 @@ public class OcclusionStageTests
         var warnings = new List<string>();
         var result = OcclusionStage.Run(game, terrain.Heights, grids, [], null, game.BuildAssets(), Path.Combine(f.Root, "occlusion"), new OcclusionSettings(Mode: "-Flat"), null, warnings.Add,
             default, outdoors);
-        // Skyrim.esm is already a master (the cells), so 249 plugins fit: the first one's two statics and one each from 248 more.
-        Assert.Equal(BoundsFixStage.MaxMasters, result.Bounds!.Fixed);
-        Assert.Equal(2, result.Bounds.OverMasterLimit);
-        Assert.Equal([names[^2], names[^1]], result.Bounds.LeftOutPlugins!, StringComparer.OrdinalIgnoreCase);
-        using var written = SkyrimMod.CreateFromBinaryOverlay(result.Path!, SkyrimRelease.SkyrimSE);
-        Assert.Equal(BoundsFixStage.MaxMasters, written.ModHeader.MasterReferences.Count);
-        Assert.Contains(warnings, w => w.Contains("master", StringComparison.Ordinal));
+        Assert.Equal(names.Length + 1, result.Bounds!.Fixed);
+        Assert.True(result.Files!.Count > 1);
+        var saved = new HashSet<FormKey>();
+        foreach (var file in result.Files)
+        {
+            using var written = SkyrimMod.CreateFromBinaryOverlay(file, SkyrimRelease.SkyrimSE);
+            Assert.InRange(written.ModHeader.MasterReferences.Count, 1, SplitPluginWriter.MaxMasters);
+            foreach (var stat in written.Statics) Assert.True(saved.Add(stat.FormKey));
+        }
+        Assert.True(saved.SetEquals(outdoors));
     }
 
     [Theory]
@@ -343,5 +401,56 @@ public class OcclusionStageTests
         File.WriteAllText(f.Plugins, "");
         Assert.Empty(RunWithMode(f, "All"));
         Assert.Equal(64, RunWithMode(f, null, OcclusionWorldRules.Read(["OcclusionMode=All", "Occlusion_FixtureWorld=1"])).Count);
+    }
+
+    [Fact]
+    public void WinningWorldspaceHeaderWaterDefaultsArePreservedOverEarlierCellOwners()
+    {
+        using var f = new TextureFixture();
+        var (master, world) = HillyWorld();
+        var vanillaWater = master.Waters.AddNew(); vanillaWater.EditorID = "VanillaWater";
+        world.Water.SetTo(vanillaWater);
+        world.LodWater.SetTo(vanillaWater);
+        world.LandDefaults = new WorldspaceLandDefaults { DefaultLandHeight = -2048, DefaultWaterHeight = -14000 };
+        world.LodWaterHeight = -14000f;
+        master.WriteToBinary(Path.Combine(f.Data, "Skyrim.esm"));
+
+        // A water mod overrides WRLD water settings (without touching exterior cells), plus a stale earlier Occlusion.esp exists.
+        var waterMod = new SkyrimMod(ModKey.FromNameAndExtension("WaterMod.esp"), SkyrimRelease.SkyrimSE);
+        var customWater = waterMod.Waters.AddNew(); customWater.EditorID = "EnbWater";
+        var customLodWater = waterMod.Waters.AddNew(); customLodWater.EditorID = "EnbLodWater";
+        var waterWorld = new Worldspace(world.FormKey, SkyrimRelease.SkyrimSE)
+        {
+            EditorID = "FixtureWorld",
+            LandDefaults = new WorldspaceLandDefaults { DefaultLandHeight = -2048, DefaultWaterHeight = -12345 },
+            LodWaterHeight = -12345f,
+        };
+        waterWorld.Water.SetTo(customWater);
+        waterWorld.LodWater.SetTo(customLodWater);
+        waterMod.Worldspaces.Add(waterWorld);
+        waterMod.WriteToBinary(Path.Combine(f.Data, "WaterMod.esp"));
+
+        var stale = new SkyrimMod(ModKey.FromNameAndExtension(OcclusionStage.FileName), SkyrimRelease.SkyrimSE);
+        stale.Worldspaces.Add(new Worldspace(world.FormKey, SkyrimRelease.SkyrimSE)
+        {
+            EditorID = "FixtureWorld",
+            LandDefaults = new WorldspaceLandDefaults { DefaultLandHeight = 0, DefaultWaterHeight = 0 },
+        });
+        stale.WriteToBinary(Path.Combine(f.Data, OcclusionStage.FileName));
+        File.WriteAllText(f.Plugins, "*WaterMod.esp\n*" + OcclusionStage.FileName + "\n");
+
+        using var game = GameContext.Open(f.Game);
+        var terrain = TerrainReader.Read(game, ["FixtureWorld"]);
+        var grids = new Dictionary<string, LodGrid> { { "FixtureWorld", new("FixtureWorld", new(-64, -64, 128, 4, 32)) } };
+        var result = OcclusionStage.Run(game, terrain.Heights, grids, [], null, game.BuildAssets(), Path.Combine(f.Root, "occlusion"),
+            new OcclusionSettings(Mode: "-Flat"), null, _ => { }, default);
+        Assert.NotNull(result.Path);
+        using var written = SkyrimMod.CreateFromBinaryOverlay(result.Path!, SkyrimRelease.SkyrimSE);
+        var ws = Assert.Single(written.Worldspaces);
+        Assert.Equal(-12345f, ws.LandDefaults?.DefaultWaterHeight);
+        Assert.Equal(-12345f, ws.LodWaterHeight);
+        Assert.Equal(customWater.FormKey, ws.Water.FormKey);
+        Assert.Equal(customLodWater.FormKey, ws.LodWater.FormKey);
+        Assert.Null(ws.TopCell);
     }
 }

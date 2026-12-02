@@ -16,35 +16,44 @@ public static class QuestSwitchScanner
         "destroy", "ruin", "rubble", "repair", "upgrade", "camp", "tent", "barricade", "siege", "hide", "show", "state"
     ];
 
-    public static HashSet<FormKey> Scan(GameContext game, CancellationToken ct = default)
+    public static HashSet<FormKey> Scan(GameContext game, CancellationToken ct = default, Action<string>? warn = null)
     {
         var toggled = new HashSet<FormKey>();
-        foreach (var quest in game.LoadOrder.PriorityOrder.Quest().WinningOverrides())
+        foreach (var context in game.LoadOrder.PriorityOrder.Quest().WinningContextOverrides())
         {
             ct.ThrowIfCancellationRequested();
+            var quest = context.Record;
             if (quest.IsDeleted) continue;
 
             bool questHasToggleScript = false;
             var toggleAliases = new HashSet<uint>();
 
-            if (quest.VirtualMachineAdapter is { } vmad)
+            try
             {
-                foreach (var script in vmad.Scripts)
+                if (quest.VirtualMachineAdapter is { } vmad)
                 {
-                    bool scriptMatches = MatchesToggleToken(script.Name);
-                    if (scriptMatches) questHasToggleScript = true;
-                    CollectScriptProperties(script, scriptMatches, toggled);
-                }
-                foreach (var aliasFrag in vmad.Aliases)
-                {
-                    uint? aliasId = aliasIdFromProperty(aliasFrag);
-                    foreach (var script in aliasFrag.Scripts)
+                    foreach (var script in vmad.Scripts)
                     {
                         bool scriptMatches = MatchesToggleToken(script.Name);
-                        if (scriptMatches && aliasId is { } id) toggleAliases.Add(id);
+                        if (scriptMatches) questHasToggleScript = true;
                         CollectScriptProperties(script, scriptMatches, toggled);
                     }
+                    foreach (var aliasFrag in vmad.Aliases)
+                    {
+                        uint? aliasId = aliasIdFromProperty(aliasFrag);
+                        foreach (var script in aliasFrag.Scripts)
+                        {
+                            bool scriptMatches = MatchesToggleToken(script.Name);
+                            if (scriptMatches && aliasId is { } id) toggleAliases.Add(id);
+                            CollectScriptProperties(script, scriptMatches, toggled);
+                        }
+                    }
                 }
+            }
+            catch (Exception e) when (e is ArgumentOutOfRangeException or EndOfStreamException or InvalidDataException)
+            {
+                warn?.Invoke($"WARNING: Cannot read all quest script data (VMAD) for {quest.FormKey} in {context.ModKey}. "
+                    + $"Some dynamic LOD switches may be missed. {e.Message}");
             }
 
             if (quest.Aliases is { Count: > 0 } aliases)

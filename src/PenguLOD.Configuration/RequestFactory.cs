@@ -50,7 +50,7 @@ public static class RequestFactory
     public static GenerationPipelineRequest Stages(DesktopSettings s, bool grass = false, bool textures = false, bool terrain = false, bool lod = false) => new(
         grass ? Grass(s) : null, textures ? Textures(s) : null,
         lod ? Scan(s, true) : null, s.ResumeCompletedStages, s.VerifySourceContents,
-        terrain ? Terrain(s) : null, s.PipelinePreflight, s.TextureCompute, s.ExpandOutputScope, KeepPrevious(s), PreviousDays(s));
+        terrain ? Terrain(s) : null, s.PipelinePreflight, s.TextureCompute, s.ExpandOutputScope, KeepPrevious(s), PreviousDays(s), s.ZipOutputs);
 
     public static int KeepPrevious(DesktopSettings s) =>
         s.KeepPreviousOutputs == decimal.Truncate(s.KeepPreviousOutputs) && s.KeepPreviousOutputs is >= 0 and <= PenguLOD.Core.Pipeline.OutputRetention.Maximum

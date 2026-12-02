@@ -58,6 +58,9 @@ public sealed class MutagenReferenceScanner : IReferenceScanner
         _childCopies = childCopies ?? ChildWorldCopies.None;
     }
 
+    internal IReadOnlySet<string> SeasonalBases { get; init; } = new HashSet<string>();
+    internal IReadOnlyList<LodReference> SeasonalReferences { get; private set; } = [];
+
     /// <summary>References copied from child worldspaces into their parent's LOD by the last scan.</summary>
     public int ChildCopies { get; private set; }
 
@@ -93,7 +96,7 @@ public sealed class MutagenReferenceScanner : IReferenceScanner
         var baseObjectRemovals = BaseObjectRemovals.Load(_game, _assets, ct, progress);
         RemovedByBaseObjectSwapper = baseObjectRemovals.Excluded;
         _outdoorBases.Clear(); _outdoorBases.UnionWith(baseObjectRemovals.SwapTargets);
-        var questSwitched = options.DynamicLod ? QuestSwitchScanner.Scan(_game, ct) : [];
+        var questSwitched = options.DynamicLod ? QuestSwitchScanner.Scan(_game, ct, message => progress?.Report(message)) : [];
         var sw = Stopwatch.StartNew();
         var priority = _game.LoadOrder.PriorityOrder;
 
@@ -103,7 +106,9 @@ public sealed class MutagenReferenceScanner : IReferenceScanner
             : null;
 
         var grids = new Dictionary<string, LodGrid>(StringComparer.OrdinalIgnoreCase);
-        foreach (var ws in priority.Worldspace().WinningOverrides())
+        var selectedWorlds = WorldspaceNames.Read(_game, message => progress?.Report(message));
+        var worldsByKey = selectedWorlds.Values.ToDictionary(w => w.FormKey);
+        foreach (var ws in selectedWorlds.Values)
         {
             var edid = ws.EditorID;
             if (string.IsNullOrEmpty(edid)) continue;
@@ -216,16 +221,13 @@ public sealed class MutagenReferenceScanner : IReferenceScanner
             if (model is null || model.IsNull) return null;
             var stem = Path.GetFileNameWithoutExtension(model.DataRelativePath.Path.Replace('\\', '/')).ToLowerInvariant();
             var name = $"{stem}_{fk.ID:x8}";
-            // TexGen puts a billboard in the folder of the plugin that wins the record (a tree mod that overrides a vanilla tree gets its billboards
-            // under its own name), and a billboard pack may be made for any plugin in the chain: the winner first, the original plugin last.
-            var folders = new List<string>();
+            // Legacy packs can place the billboard under an overriding plugin.
+            var folders = new List<string> { GamePath.Join("textures", "terrain", "lodgen", fk.ModKey.FileName.String.ToLowerInvariant()) };
             foreach (var ctx in linkCache.ResolveAllContexts<ITree, ITreeGetter>(fk))
             {
                 var f = GamePath.Join("textures", "terrain", "lodgen", ctx.ModKey.FileName.String.ToLowerInvariant());
                 if (!folders.Contains(f)) folders.Add(f);
             }
-            var origin = GamePath.Join("textures", "terrain", "lodgen", fk.ModKey.FileName.String.ToLowerInvariant());
-            if (!folders.Contains(origin)) folders.Add(origin);
             TreeBillboard? Find()
             {
                 foreach (var folder in folders)
@@ -261,14 +263,12 @@ public sealed class MutagenReferenceScanner : IReferenceScanner
         {
             var stem = Path.GetFileNameWithoutExtension(modelPath.Replace('\\', '/')).ToLowerInvariant();
             var name = $"{stem}_{fk.ID:x8}";
-            var folders = new List<string>();
+            var folders = new List<string> { GamePath.Join("textures", "terrain", "lodgen", fk.ModKey.FileName.String.ToLowerInvariant()) };
             foreach (var octx in linkCache.ResolveAllContexts<IPlaceableObject, IPlaceableObjectGetter>(fk))
             {
                 var f = GamePath.Join("textures", "terrain", "lodgen", octx.ModKey.FileName.String.ToLowerInvariant());
                 if (!folders.Contains(f)) folders.Add(f);
             }
-            var origin = GamePath.Join("textures", "terrain", "lodgen", fk.ModKey.FileName.String.ToLowerInvariant());
-            if (!folders.Contains(origin)) folders.Add(origin);
             TreeBillboard? FindObj()
             {
                 foreach (var folder in folders)
@@ -366,18 +366,15 @@ public sealed class MutagenReferenceScanner : IReferenceScanner
             c = _childCopies.ForChild(ws.EditorID);
             if (c is not null)
             {
-                // The winning worldspace record decides the parent (the context's copy may be an older override).
-                var winning = linkCache.TryResolve<IWorldspaceGetter>(ws.FormKey, out var w) ? w : ws;
-                var parentKey = winning.Parent?.Worldspace.FormKeyNullable;
-                string? parentEdid = parentKey is { } pk && linkCache.TryResolve<IWorldspaceGetter>(pk, out var pw) ? pw.EditorID : null;
+                var parentKey = ws.Parent?.Worldspace.FormKeyNullable;
                 if (!grids.ContainsKey(c.Parent))
                 {
                     progress?.Report($"Child worldspace {ws.EditorID}: not copied, its parent {c.Parent} has no LOD settings in this run");
                     c = null;
                 }
-                else if (!string.Equals(parentEdid, c.Parent, StringComparison.OrdinalIgnoreCase))
+                else if (parentKey != selectedWorlds[c.Parent].FormKey)
                 {
-                    progress?.Report($"Child worldspace {ws.EditorID}: not copied, its parent is {parentEdid ?? "(none)"} but the DynDOLOD config says {c.Parent}");
+                    progress?.Report($"Child worldspace {ws.EditorID}: not copied, its parent is {parentKey?.ToString() ?? "(none)"} but the selected {c.Parent} is {selectedWorlds[c.Parent].FormKey}");
                     c = null;
                 }
             }
@@ -389,7 +386,8 @@ public sealed class MutagenReferenceScanner : IReferenceScanner
             foreach (var nctx in priority.NavigationMesh().WinningContextOverrides(linkCache))
                 if (nctx.TryGetParentSimpleContext<ICellGetter>(out var cellCtx)
                     && cellCtx.TryGetParentSimpleContext<IWorldspaceGetter>(out var nws)
-                    && _childCopies.ForChild(nws.Record.EditorID) is { NoCellsWithNavmesh: true })
+                    && worldsByKey.TryGetValue(nws.Record.FormKey, out var navWorld)
+                    && _childCopies.ForChild(navWorld.EditorID) is { NoCellsWithNavmesh: true })
                     navmeshCells.Add(cellCtx.Record.FormKey);
         }
         var copiedRefs = new HashSet<LodReference>(ReferenceEqualityComparer.Instance);
@@ -443,7 +441,7 @@ public sealed class MutagenReferenceScanner : IReferenceScanner
         {
             var configs = _childCopies.ParentCopyWorlds.ToDictionary(c => c.Child, StringComparer.OrdinalIgnoreCase);
             var worldKeys = new Dictionary<string, FormKey>(StringComparer.OrdinalIgnoreCase);
-            foreach (var ws in priority.Worldspace().WinningOverrides())
+            foreach (var ws in selectedWorlds.Values)
                 if (ws.EditorID is { } id && configs.ContainsKey(id)) worldKeys[id] = ws.FormKey;
             var targetsByChild = new Dictionary<string, ParentCopyTarget>(StringComparer.OrdinalIgnoreCase);
             foreach (var (child, cfg) in configs)
@@ -458,7 +456,7 @@ public sealed class MutagenReferenceScanner : IReferenceScanner
             foreach (var cctx in priority.Cell().WinningContextOverrides(linkCache))
                 if (cctx.Record.Grid is { } grid
                     && cctx.TryGetParentSimpleContext<IWorldspaceGetter>(out var cws)
-                    && cws.Record.EditorID is { } cid)
+                    && worldsByKey.TryGetValue(cws.Record.FormKey, out var cellWorld) && cellWorld.EditorID is { } cid)
                 {
                     if (targetsByChild.TryGetValue(cid, out var tgt)) tgt.Cells.Add((grid.Point.X, grid.Point.Y));
                     else if (parentNames.Contains(cid) && cctx.Record.WaterHeight is { } wh && float.IsFinite(wh) && MathF.Abs(wh) < 1_000_000f
@@ -471,13 +469,13 @@ public sealed class MutagenReferenceScanner : IReferenceScanner
             foreach (var lctx in priority.Landscape().WinningContextOverrides(linkCache))
                 if (lctx.TryGetParentSimpleContext<ICellGetter>(out var lcell) && lcell.Record.Grid is { } lgrid
                     && lctx.TryGetParentSimpleContext<IWorldspaceGetter>(out var lws)
-                    && lws.Record.EditorID is { } lid && targetsByChild.TryGetValue(lid, out var ltgt))
+                    && worldsByKey.TryGetValue(lws.Record.FormKey, out var landWorld) && landWorld.EditorID is { } lid && targetsByChild.TryGetValue(lid, out var ltgt))
                     ltgt.LandCells.Add((lgrid.Point.X, lgrid.Point.Y));
             if (configs.Values.Any(c => c.NoCellsWithNavmesh))
                 foreach (var nctx in priority.NavigationMesh().WinningContextOverrides(linkCache))
                     if (nctx.TryGetParentSimpleContext<ICellGetter>(out var ncell) && ncell.Record.Grid is { } ngrid
                         && nctx.TryGetParentSimpleContext<IWorldspaceGetter>(out var nws)
-                        && nws.Record.EditorID is { } nid && targetsByChild.TryGetValue(nid, out var ntgt))
+                        && worldsByKey.TryGetValue(nws.Record.FormKey, out var navWorld) && navWorld.EditorID is { } nid && targetsByChild.TryGetValue(nid, out var ntgt))
                         ntgt.NavmeshCells.Add((ngrid.Point.X, ngrid.Point.Y));
             // A child without a Bounds line (Dragonsreach, which sits on top of Whiterun) gets the copy region of the configured child
             // whose Bounds (grown by the margin) hold most of its cells; DynDOLOD's output for it matches Whiterun's region exactly.
@@ -586,15 +584,15 @@ public sealed class MutagenReferenceScanner : IReferenceScanner
             states.Record(r.FormKey, r.MajorRecordFlagsRaw, r.EnableParent);
 
             if (!ctx.TryGetParentSimpleContext<IWorldspaceGetter>(out var wsCtx)) continue; // interior
-            var wsId = wsCtx.Record.EditorID;
-            if (wsId is null) continue;
+            if (!worldsByKey.TryGetValue(wsCtx.Record.FormKey, out var world)) continue;
+            var wsId = world.EditorID!;
             if (baseObjectRemovals.Exclude(r, wsId)) continue;
             if (r.Base.FormKeyNullable is { IsNull: false } outdoorBase) _outdoorBases.Add(outdoorBase);
             if (resolver.Rules.IgnoresWorld(r.FormKey.ModKey.FileName.String, wsId)) { ignoredByWorldRule++; continue; }
             if (grids.ContainsKey(wsId)) Handle(wsId, null);
             if (parentCopyTargets.Count > 0 && parentCopyTargets.TryGetValue(wsId, out var pcTargets)) CollectParentCopy(ctx, pcTargets);
             // Walled cities: the child's references also go into the parent's LOD (DynDOLOD child world configs).
-            if (CopyFor(wsCtx.Record) is { } copyCfg)
+            if (CopyFor(world) is { } copyCfg)
             {
                 childSeen[copyCfg.Child] = childSeen.GetValueOrDefault(copyCfg.Child) + 1;
                 if (copyCfg.NoCellsWithNavmesh && ctx.TryGetParentSimpleContext<ICellGetter>(out var cctx) && navmeshCells.Contains(cctx.Record.FormKey))
@@ -699,7 +697,7 @@ public sealed class MutagenReferenceScanner : IReferenceScanner
                 {
                     if (copy is null && options.GridObjects && res.Rule.IsGridObject)
                         gridMesh = gridMeshes.GetOrAdd((baseKey.Value, res.Rule.Grid), _ => LodMeshResolver.GridMesh(info.ModelPath, res.Rule.Grid, Exists, options.PbrWaterfalls ? IsPbrModel : null));
-                    if (gridMesh is null)
+                    if (gridMesh is null && !SeasonalBases.Contains(baseKey.Value.ToString()))
                     {
                         if (info.Mnam is not null) skippedMissing++;
                         return;
@@ -905,6 +903,8 @@ public sealed class MutagenReferenceScanner : IReferenceScanner
             trees.RemoveAll(t => treeParentOf.TryGetValue(t, out var fk) && !states.StartsEnabled(fk));
             skippedDisabled += before - trees.Count;
         }
+        SeasonalReferences = SeasonalBases.Count == 0 ? [] : refs.Where(r => SeasonalBases.Contains(r.BaseFormKey)).ToArray();
+        refs.RemoveAll(r => !r.Meshes.HasAny);
         Tree3DNameOnlyAvailable = nameOnlyTypes;
         Tree3DMatchedByOriginalCrc = viaOriginalCrc.Count;
         if (options.TreeLod)

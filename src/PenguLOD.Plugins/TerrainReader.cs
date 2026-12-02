@@ -18,6 +18,8 @@ public static class TerrainReader
         var heights = new TerrainHeights();
         var perWs = new Dictionary<string, List<(int X, int Y, float[] H)>>(StringComparer.OrdinalIgnoreCase);
 
+        var worlds = WorldspaceNames.Read(game, excludeOcclusion: true).Values
+            .Where(w => wanted.Contains(w.EditorID!)).ToDictionary(w => w.FormKey);
         foreach (var ctx in game.LoadOrder.PriorityOrder.Landscape().WinningContextOverrides(game.LinkCache))
         {
             ct.ThrowIfCancellationRequested();
@@ -25,8 +27,8 @@ public static class TerrainReader
             var grid = cellCtx.Record.Grid;
             if (grid is null) continue;
             if (!ctx.TryGetParentSimpleContext<IWorldspaceGetter>(out var wsCtx)) continue;
-            var ws = wsCtx.Record.EditorID;
-            if (ws is null || !wanted.Contains(ws)) continue;
+            if (!worlds.TryGetValue(wsCtx.Record.FormKey, out var world)) continue;
+            var ws = world.EditorID!;
 
             var vh = ctx.Record.VertexHeightMap;
             if (vh is null) continue;
@@ -39,18 +41,18 @@ public static class TerrainReader
         }
 
         // Water surface per exterior cell (for dropping object faces that sit under water): the cell's own height, else the worldspace default.
-        foreach (var cctx in game.LoadOrder.PriorityOrder.Cell().WinningContextOverrides(game.LinkCache))
+        foreach (var cctx in game.LoadOrder.PriorityOrder.Where(l => !SplitPluginWriter.IsOcclusion(l.ModKey.FileName.String)).Cell().WinningContextOverrides(game.LinkCache))
         {
             ct.ThrowIfCancellationRequested();
             var cell = cctx.Record;
             if (cell.Grid is not { } cgrid || !cell.Flags.HasFlag(Cell.Flag.HasWater)) continue;
-            if (!cctx.TryGetParentSimpleContext<IWorldspaceGetter>(out var cws) || cws.Record.EditorID is not { } cwsName || !wanted.Contains(cwsName)) continue;
+            if (!cctx.TryGetParentSimpleContext<IWorldspaceGetter>(out var cws) || !worlds.TryGetValue(cws.Record.FormKey, out var world)) continue;
             // A sentinel ("no water", FLT_MAX) or nonsense cell value falls back to the worldspace default, as TerrainSource does.
             static bool Valid(float? v) => v is { } x && float.IsFinite(x) && MathF.Abs(x) < 1_000_000f;
-            var level = Valid(cell.WaterHeight) ? cell.WaterHeight : cws.Record.LandDefaults?.DefaultWaterHeight;
+            var level = Valid(cell.WaterHeight) ? cell.WaterHeight : world.LandDefaults?.DefaultWaterHeight;
             if (!Valid(level)) continue;
             float wl = level!.Value;
-            heights.SetWater(cwsName, cgrid.Point.X, cgrid.Point.Y, wl);
+            heights.SetWater(world.EditorID!, cgrid.Point.X, cgrid.Point.Y, wl);
         }
 
         // Fingerprint per worldspace, so editing terrain rebuilds that worldspace's blocks.

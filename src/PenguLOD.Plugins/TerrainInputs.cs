@@ -76,43 +76,54 @@ internal static class TerrainInputs
     internal static bool ValidStride(LodSettings settings) => settings.Stride is >= 4 and <= 4096 && (settings.Stride & (settings.Stride - 1)) == 0;
     internal static bool ValidName(string world) => world.Length > 0 && world.All(c => c is >= 'A' and <= 'Z' or >= 'a' and <= 'z' or >= '0' and <= '9' or '_');
 
-    private sealed class World(string name, LodGrid grid, LodLevel[] levels, float landHeight)
+    private sealed class World(IWorldspaceGetter record, LodGrid grid, LodLevel[] levels, float landHeight)
     {
-        public string Name => name; public LodGrid Grid => grid; public LodLevel[] Levels => levels; public float LandHeight => landHeight;
+        public IWorldspaceGetter Record => record; public string Name => record.EditorID!;
+        public LodGrid Grid => grid; public LodLevel[] Levels => levels; public float LandHeight => landHeight;
         public HashSet<CellCoord> Cells { get; } = [];
+        public Dictionary<CellCoord, bool> DefaultCellNeedsTexture { get; } = [];
         public Dictionary<FormKey, (int Cells, CellCoord First)> Textures { get; } = [];
     }
 
     /// <summary>Checks every selected worldspace. Reads plugins and the asset index only; no texture or mesh is opened.</summary>
-    internal static IReadOnlyList<TerrainInputIssue> Check(GameContext game, AssetIndex assets, TerrainGenerationRequest request, CancellationToken ct = default)
+    internal static IReadOnlyList<TerrainInputIssue> Check(GameContext game, AssetIndex assets, TerrainGenerationRequest request,
+        CancellationToken ct = default, TerrainRecords? records = null)
     {
         var materials = request.Materials ?? new();
         string defaultDiffuse = TerrainDefaultTexture.Resolve(request.Game, game.DataFolder);
         var seasons = request.Seasons ? SeasonalAssets.Read(game, assets, "LandTextures", only: PenguLOD.Core.Lod.SeasonSwaps.Selection(request.OnlySeasons)) : new Dictionary<string, Dictionary<FormKey, FormKey>>();
         var wanted = request.Worldspaces is { Count: > 0 } ? new HashSet<string>(request.Worldspaces, StringComparer.OrdinalIgnoreCase) : null;
         var worlds = new Dictionary<FormKey, World>();
-        foreach (var world in game.LoadOrder.PriorityOrder.Worldspace().WinningOverrides())
+        foreach (var world in WorldspaceNames.Read(game).Values)
         {
             // Worldspaces the run skips or rejects for their own reasons are reported there.
             if (world.IsDeleted || world.EditorID is not { } name || wanted is not null && !wanted.Contains(name) || !ValidName(name)
                 || ReadLodSettings(assets, name) is not { } settings || !ValidStride(settings)) continue;
             var levels = (request.Levels ?? AllLevels).Where(settings.Supports).Distinct().ToArray();
-            worlds[world.FormKey] = new(name, new(name, settings), levels, Defaults(world).Land);
+            worlds[world.FormKey] = new(world, new(name, settings), levels, Defaults(world).Land);
         }
         if (worlds.Count == 0) return [];
 
-        foreach (var ctx in game.LoadOrder.PriorityOrder.Landscape().WinningContextOverrides(game.LinkCache))
+        bool defaultAvailable = TerrainMaterials.DiffuseAvailable(assets, materials, defaultDiffuse);
+        records ??= TerrainRecords.Read(game, ct, worlds.Keys.ToHashSet());
+        foreach (var (id, world) in worlds)
         {
-            ct.ThrowIfCancellationRequested();
-            if (ctx.Record.IsDeleted || ctx.Record.VertexHeightMap is null
-                || !ctx.TryGetParentSimpleContext<ICellGetter>(out var parent) || parent.Record.Grid is not { } point
-                || !ctx.TryGetParentSimpleContext<IWorldspaceGetter>(out var ws) || !worlds.TryGetValue(ws.Record.FormKey, out var world)) continue;
-            var coord = new CellCoord(point.Point.X, point.Point.Y);
-            if (!world.Grid.IsInsideGrid(coord)) continue;
-            world.Cells.Add(coord);
-            foreach (var key in ctx.Record.Layers.Where(l => l.Header is { Texture.IsNull: false }).Select(l => l.Header!.Texture.FormKey).Distinct())
-                world.Textures[key] = world.Textures.TryGetValue(key, out var use)
-                    ? (use.Cells + 1, Earlier(use.First, coord)) : (1, coord);
+            var defaults = records.DefaultHeightCells(world.Record, request.FillUncoveredLand);
+            if (!defaultAvailable)
+                foreach (var coord in defaults) world.DefaultCellNeedsTexture[coord] = true;
+            foreach (var (coord, land) in records.Land(id))
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!world.Grid.IsInsideGrid(coord)) continue;
+                if (land.VertexHeightMap is not null) world.Cells.Add(coord);
+                else if (!defaults.Contains(coord)) continue;
+                var layers = land.Layers.Where(l => l.Header is { Texture.IsNull: false });
+                if (!defaultAvailable && land.VertexHeightMap is null)
+                    world.DefaultCellNeedsTexture[coord] = HasExposedDefaultVertex(land);
+                foreach (var key in layers.Select(l => l.Header!.Texture.FormKey).Distinct())
+                    world.Textures[key] = world.Textures.TryGetValue(key, out var use)
+                        ? (use.Cells + 1, Earlier(use.First, coord)) : (1, coord);
+            }
         }
 
         var issues = new List<TerrainInputIssue>();
@@ -160,25 +171,43 @@ internal static class TerrainInputs
                             covered[coord] = ok = request.UseExistingTerrain
                                 && AllLevels.Any(l => assets.Exists(ExistingMesh(world.Grid.QuadFor(coord, l))))
                                 && AllLevels.Any(l => assets.Exists(ExistingTexture(world.Grid.QuadFor(coord, l))));
+                        if (!defaultAvailable && !defaultNeeded)
+                            defaultNeeded = world.DefaultCellNeedsTexture.GetValueOrDefault(coord, !ok && request.FillUncoveredLand);
                         if (!ok) tiles.Add(tile);
                     }
             var uncovered = covered.Where(c => !c.Value).Select(c => c.Key).ToArray();
             if (uncovered.Length == 0) continue;
             var first = uncovered.Aggregate(Earlier);
-            defaultNeeded |= request.FillUncoveredLand;
             string where = $"{world.Name}: {Count(uncovered.Length, "cell")} in {Count(tiles.Count, "tile")} have neither landscape records nor existing terrain LOD";
             issues.Add(new(UncoveredLand, world.Name, request.FillUncoveredLand
                 ? $"{where}. They are filled flat at the worldspace's default land height ({world.LandHeight:0.#}), first cell {first.X},{first.Y}."
                 : $"{where} (first cell {first.X},{first.Y}). Turn on \"{FillOption}\" or enable a mod that supplies terrain LOD for the area.",
                 !request.FillUncoveredLand));
         }
-        if (defaultNeeded && !TerrainMaterials.DiffuseAvailable(assets, materials, defaultDiffuse))
-            issues.Add(new(MissingDefaultTexture, "", $"The default landscape texture {defaultDiffuse} is missing, so it cannot stand in for the missing inputs above. "
+        if (defaultNeeded && !defaultAvailable)
+            issues.Add(new(MissingDefaultTexture, "", $"The default landscape texture {defaultDiffuse} is missing. This build needs it for unpainted land or texture substitution. "
                 + "Restore it or correct sDefaultLandDiffuseTexture in the game INI.", true));
         return issues;
 
         static CellCoord Earlier(CellCoord a, CellCoord b) => (a.X, a.Y).CompareTo((b.X, b.Y)) <= 0 ? a : b;
         static string Count(int n, string noun) => $"{n:N0} {noun}{(n == 1 ? "" : "s")}";
+    }
+
+    private static bool HasExposedDefaultVertex(ILandscapeGetter land)
+    {
+        // A paint-only LAND can cover its default plane even with no BTXT. Sparse alpha exposes the base.
+        for (int quadrant = 0; quadrant < 4; quadrant++)
+        {
+            var layers = land.Layers.Where(l => l.Header is { Texture.IsNull: false } h && (int)h.Quadrant == quadrant);
+            if (layers.Any(l => l is not IAlphaLayerGetter)) continue;
+            var opacity = new float[17 * 17];
+            foreach (var layer in layers.OfType<IAlphaLayerGetter>())
+                foreach (var vertex in layer.AlphaLayerData ?? [])
+                    if (vertex.Position < opacity.Length)
+                        opacity[vertex.Position] += (1 - opacity[vertex.Position]) * Math.Clamp(vertex.Opacity, 0f, 1f);
+            if (opacity.Any(a => 1f - a > 1e-4f)) return true;
+        }
+        return false;
     }
 
     /// <summary>The message a run stops with when blocking issues exist: all of them, so one run finds every gap.</summary>

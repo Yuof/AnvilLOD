@@ -153,6 +153,7 @@ public sealed class Tree3DSource : ISyntheticMeshSource
     public static string MeshPath(string modelPath) => Prefix + modelPath;
     private static string LevelPath(string model, int level, bool native, TreeMaterialVariant? variant) =>
         Prefix + level + "|" + (native ? "native|" : "lod|") + (variant is null ? "" : variant.Id + "|") + model;
+    internal static bool IsGeneratedLod4(string path) => path.StartsWith(Prefix + "4|native|", StringComparison.Ordinal);
     private static string SourcePath(string path) => path[(path.LastIndexOf('|') + 1)..];
 
     public bool Owns(string path) => path.StartsWith(Prefix, StringComparison.Ordinal);

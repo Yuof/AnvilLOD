@@ -1,7 +1,9 @@
 using Mutagen.Bethesda;
 using Mutagen.Bethesda.Plugins;
+using Mutagen.Bethesda.Plugins.Records;
 using Mutagen.Bethesda.Skyrim;
 using PenguLOD.Core.World;
+using PenguLOD.Meshes;
 using PenguLOD.Meshes.Nif;
 using PenguLOD.Plugins;
 using PenguLOD.Testing;
@@ -19,6 +21,182 @@ public sealed class TerrainInputTests
         TextureImages.Decode(File.ReadAllBytes(GamePath.ToFileSystemPath(f.Output, @"textures\terrain\FixtureWorld\FixtureWorld.4.-4.-4.dds")));
     private static IEnumerable<Cell> Cells(SkyrimMod mod) => mod.Worldspaces.Single().SubCells.SelectMany(b => b.Items).SelectMany(b => b.Items);
     private sealed class Lines : IProgress<string> { public List<string> Seen { get; } = []; public void Report(string value) => Seen.Add(value); }
+
+    [Theory]
+    [InlineData(true, false, -2048f)]
+    [InlineData(false, false, -4684f)]
+    [InlineData(true, true, -4684f)]
+    public void ExteriorCellWithoutLandscapeUsesTheWorldPlaneUpToItsSharedBorders(bool fill, bool inherited, float expected)
+    {
+        using var f = new TerrainFixture(missingCell: true, editMod: mod =>
+        {
+            Cells(mod).Single(c => c.Grid!.Point.X == -2 && c.Grid.Point.Y == -1).Landscape = null;
+            var world = mod.Worldspaces.Single();
+            world.TopCell = new Cell(mod.GetNextFormKey(), SkyrimRelease.SkyrimSE)
+            {
+                MajorRecordFlagsRaw = 0x400,
+                Grid = new CellGrid { Point = new(-1, -1) }
+            };
+            if (inherited)
+            {
+                var parent = mod.Worldspaces.AddNew();
+                world.Parent = new WorldspaceParent { Flags = WorldspaceParent.Flag.UseLandData };
+                world.Parent.Worldspace.SetTo(parent);
+            }
+        });
+        var tile = TerrainTileBuilder.Build(new("FixtureWorld", LodLevel.Lod4, -4, -4), (_, _) => -4684, (_, _) => null);
+        TextureFixture.Put(f.Textures.Data, @"meshes\terrain\FixtureWorld\FixtureWorld.4.-4.-4.btr", tile.Bytes);
+        using var game = GameContext.Open(f.Game);
+        var world = game.LoadOrder.PriorityOrder.Worldspace().WinningOverrides().Single(w => w.EditorID == "FixtureWorld");
+        var source = new TerrainSource(game, game.BuildAssets(_ => true), world, new("FixtureWorld", new(-4,-4,4,4,4)),
+            true, default, fillUncoveredLand: fill).Fork();
+        Assert.Equal(expected, source.Height(-6144, -2048)); // Exterior CELL with no LAND
+        Assert.Equal(expected, source.Height(-4096, -2048)); // Edge shared with baked-only land
+        Assert.Equal(expected, source.Height(-4096, 0));     // North-east corner of the empty CELL
+        Assert.Equal(-4684f, source.Height(-2048, -2048));   // Unrecorded cell with existing BTR
+        Assert.Equal(0f, source.Height(-8192, -2048));       // Shared vertex supplied by authored LAND
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void RecordedDefaultPlanesUseTheirOwnPaintAndUnrecordedCellsKeepBakedColor(bool fill)
+    {
+        using var f = new TerrainFixture(missingCell: true, editMod: mod =>
+        {
+            var row = Cells(mod).Where(c => c.Grid!.Point.Y == -1);
+            row.Single(c => c.Grid!.Point.X == -3).Landscape = null;
+            var paint = row.Single(c => c.Grid!.Point.X == -2).Landscape!;
+            paint.VertexHeightMap = null; paint.Flags = Landscape.Flag.Layers;
+            var bottomLeft = paint.Layers.Single(l => (int)l.Header!.Quadrant == 0);
+            paint.Layers.Clear(); paint.Layers.Add(bottomLeft);
+        });
+        BlueDefault(f);
+        TextureFixture.Put(f.Textures.Data, @"meshes\terrain\FixtureWorld\FixtureWorld.4.-4.-4.btr",
+            TerrainTileBuilder.Build(new("FixtureWorld", LodLevel.Lod4, -4, -4), (_, _) => -4000, (_, _) => null).Bytes);
+        TextureFixture.Put(f.Textures.Data, @"textures\terrain\FixtureWorld\FixtureWorld.4.-4.-4.dds", TextureFixture.Solid(0, 220, 0));
+        TerrainGeneration.Run(f.Request with { FillUncoveredLand = fill });
+        var tile = Tile(f);
+        int DominantChannel(int x, int y)
+        {
+            int offset = (y * tile.Width + x) * 4;
+            return Enumerable.Range(0, 3).MaxBy(c => tile.Pixels[offset + c]);
+        }
+        Assert.Equal(fill ? 2 : 1, DominantChannel(24, 8));  // no LAND
+        Assert.Equal(fill ? 0 : 1, DominantChannel(36, 12)); // painted quadrant
+        Assert.Equal(fill ? 2 : 1, DominantChannel(44, 4));  // unpainted quadrant
+        Assert.Equal(1, DominantChannel(56, 8));              // baked-only cell
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SparsePaintNeedsDefaultTextureEvenWhenAllQuadrantsHaveALayer(bool opaque)
+    {
+        using var f = new TerrainFixture(editMod: mod =>
+        {
+            var paint = Cells(mod).Single(c => c.Grid!.Point.X == -2 && c.Grid.Point.Y == -1).Landscape!;
+            paint.Flags = Landscape.Flag.Layers; paint.VertexHeightMap = null;
+            var texture = paint.Layers[0].Header!.Texture.FormKey;
+            paint.Layers.Clear();
+            for (int q = 0; q < 4; q++)
+            {
+                var layer = new AlphaLayer { Header = new LayerHeader { Quadrant = (Quadrant)q }, AlphaLayerData = [] };
+                layer.Header.Texture.SetTo(texture);
+                for (ushort index = 0; index < (opaque ? 289 : 12); index++)
+                    layer.AlphaLayerData.Add(new AlphaLayerData { Position = index, Opacity = 1 });
+                paint.Layers.Add(layer);
+            }
+        });
+        using var game = GameContext.Open(f.Game);
+        var issues = TerrainInputs.Check(game, game.BuildAssets(_ => true), f.Request);
+        Assert.Equal(!opaque, issues.Any(i => i.Code == TerrainInputs.MissingDefaultTexture));
+        if (opaque) Assert.Single(TerrainGeneration.Run(f.Request).Tiles);
+    }
+
+    [Fact]
+    public void PreflightChecksTextureOnlyLandWhenItsPaintWillBeUsed()
+    {
+        using var f = new TerrainFixture(editMod: mod =>
+        {
+            var paint = Cells(mod).Single(c => c.Grid!.Point.X == -2 && c.Grid.Point.Y == -1).Landscape!;
+            paint.Flags = Landscape.Flag.Layers; paint.VertexHeightMap = null;
+            foreach (var layer in paint.Layers) layer.Header!.Texture.SetTo(new FormKey(mod.ModKey, 0xABCDE));
+        });
+        using var game = GameContext.Open(f.Game);
+        var assets = game.BuildAssets(_ => true);
+        var request = f.Request with { SubstituteMissingTextures = false };
+        Assert.Contains(TerrainInputs.Check(game, assets, request), i => i.Code == TerrainInputs.UnresolvedTexture && i.Blocking);
+        Assert.DoesNotContain(TerrainInputs.Check(game, assets, request with { FillUncoveredLand = false }),
+            i => i.Code == TerrainInputs.UnresolvedTexture);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BakedHeightsSurviveInBakedOnlyWorldsAndCellsDeclaringStrippedGeometry(bool bakedOnlyWorld)
+    {
+        using var f = new TerrainFixture(editMod: mod =>
+        {
+            foreach (var cell in Cells(mod))
+            {
+                if (bakedOnlyWorld) cell.Landscape = null;
+                else if (cell.Grid!.Point.X == -2 && cell.Grid.Point.Y == -1)
+                {
+                    cell.Landscape!.Flags = Landscape.Flag.VertexNormalsHeightMap | Landscape.Flag.Layers;
+                    cell.Landscape.VertexHeightMap = null;
+                }
+            }
+        });
+        var tile = TerrainTileBuilder.Build(new("FixtureWorld", LodLevel.Lod4, -4, -4), (_, _) => 300, (_, _) => null);
+        TextureFixture.Put(f.Textures.Data, @"meshes\terrain\FixtureWorld\FixtureWorld.4.-4.-4.btr", tile.Bytes);
+        using var game = GameContext.Open(f.Game);
+        var world = game.LoadOrder.PriorityOrder.Worldspace().WinningOverrides().Single();
+        var source = new TerrainSource(game, game.BuildAssets(_ => true), world, new("FixtureWorld", new(-4,-4,4,4,4)),
+            true, default, fillUncoveredLand: true);
+        Assert.Equal(300f, source.Height(-6144, -2048));
+    }
+
+    [Theory]
+    [InlineData(10240, -3812, -2048)] // Western endpoints inside the painted cell
+    [InlineData(8192, -3000, -3000)]  // Western endpoints shared with authored LAND at height zero
+    public void CorrectsOnlyEmptyCellEndpointsOfBakedTriangles(int west, int westHeight, int eastHeight)
+    {
+        using var f = new TerrainFixture(missingCell: true, editMod: mod =>
+        {
+            var paint = Cells(mod).Single(c => c.Grid!.Point.X == -2 && c.Grid.Point.Y == -1).Landscape!;
+            paint.Flags = Landscape.Flag.Layers;
+            paint.VertexHeightMap = null;
+        });
+        // These long triangles cross the cell boundary at local X=12288.
+        var part = TextureFixture.Card("land", Dirt) with
+        {
+            Positions = [new(west, 13000, westHeight), new(14336, 13000, eastHeight), new(west, 15000, westHeight), new(14336, 15000, eastHeight)]
+        };
+        TextureFixture.Put(f.Textures.Data, @"meshes\terrain\FixtureWorld\FixtureWorld.4.-4.-4.btr",
+            PenguLOD.Meshes.Authoring.LodNifWriter.Write("land", [part]));
+        using var game = GameContext.Open(f.Game);
+        var world = game.LoadOrder.PriorityOrder.Worldspace().WinningOverrides().Single();
+        var source = new TerrainSource(game, game.BuildAssets(_ => true), world, new("FixtureWorld", new(-4,-4,4,4,4)),
+            true, default, fillUncoveredLand: true);
+        Assert.Equal(-2048f, source.Height(-6144, -2048));
+        Assert.Equal((float)eastHeight, source.Height(-3072, -2048));
+    }
+
+    [Theory]
+    [InlineData(0, -2048, true)]
+    [InlineData(16, -2048, false)]
+    [InlineData(0, 300, false)]
+    public void EmptyBakedCellsUseTheDefaultMaterialWhileDarkAndSculptedCellsKeepTheirs(byte color, float height, bool fill)
+    {
+        using var f = new TerrainFixture(missingCell: true);
+        BlueDefault(f);
+        TextureFixture.Put(f.Textures.Data, @"meshes\terrain\FixtureWorld\FixtureWorld.4.-4.-4.btr",
+            PenguLOD.Meshes.TerrainTileBuilder.Build(new("FixtureWorld", LodLevel.Lod4, -4, -4), (_, _) => height, (_, _) => null).Bytes);
+        TextureFixture.Put(f.Textures.Data, @"textures\terrain\FixtureWorld\FixtureWorld.4.-4.-4.dds", TextureFixture.Solid(color, color, color));
+        TerrainGeneration.Run(f.Request);
+        Assert.InRange(Tile(f).Pixels[(8 * 64 + 56) * 4 + 2], fill ? 225 : 0, fill ? 245 : 24);
+    }
 
     [Fact]
     public void UncoveredLandIsFilledAtTheDefaultHeightWithTheDefaultTextureAndWater()
@@ -100,6 +278,7 @@ public sealed class TerrainInputTests
         });
         BlueDefault(f); File.Delete(GamePath.ToFileSystemPath(f.Textures.Data, @"textures\red.dds"));
         var result = TerrainGeneration.Run(f.Request);
+        Assert.Equal(3, result.DefaultTextureInputs);
         Assert.Contains(result.Warnings, w => w.Contains(@"landscape texture textures\red.dds is missing; 14 cells use the default landscape texture instead"));
         Assert.Equal(2, result.Warnings.Count(w => w.Contains("cannot be resolved; 1 cell use the default landscape texture instead")));
         var tile = Tile(f);

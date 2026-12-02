@@ -36,7 +36,7 @@ fill in is listed in the warnings and in `PenguLOD.terrain.json`.
 | Setting | What it does |
 | --- | --- |
 | Fill missing landscape from existing terrain LOD | Where plugins have no landscape, uses terrain LOD that is already installed. |
-| Fill uncovered land at the default height | Where there is neither landscape nor existing terrain LOD, makes flat land at the worldspace's default height. |
+| Fill uncovered land at the default height | Enabled by default. Fills uncovered terrain at the worldspace default height. In worlds with their own landscape, recorded exterior cells with no landscape geometry use that height and the default landscape material. Texture-only LAND paints its layers and vertex colours over that surface. Adjoining LAND supplies the shared edge. Unrecorded cells can use existing terrain meshes. Turning this off restores mesh fallback in empty cells and stops generation on uncovered gaps. |
 | Use the default texture for missing landscape textures | Paints a missing texture with the default landscape texture. |
 
 Turn a setting off to stop the run instead. The problems are listed before the first tile

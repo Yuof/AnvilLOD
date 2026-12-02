@@ -29,6 +29,9 @@ public sealed class RecipeTextureMapper
     private readonly float? _pbrBrightness;
     private readonly TruePbrCatalog? _pbrCatalog;
     private readonly object _warnGate = new();
+    // Each full-resolution recipe already parallelizes its texture processing. Rendering several
+    // 4K/8K diffuse, normal and material maps together can exhaust memory during mesh preparation.
+    private readonly object _renderGate = new();
     private readonly ConcurrentDictionary<string, Lazy<(string Diffuse, string? Normal)>> _variants = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, string> _hashes = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, MappingReport> _report = new(StringComparer.Ordinal);
@@ -239,7 +242,14 @@ public sealed class RecipeTextureMapper
     private (string Diffuse, string? Normal) Build(string destination, IReadOnlyDictionary<string, RecipeTextureReplacement> replacements)
     {
         string key = destination + "|" + _recipeFingerprint + "|" + JsonSerializer.Serialize(replacements.OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase));
-        var lazy = _variants.GetOrAdd(key, _ => new Lazy<(string Diffuse, string? Normal)>(() => BuildCore(key, destination, replacements), LazyThreadSafetyMode.ExecutionAndPublication));
+        var lazy = _variants.GetOrAdd(key, _ => new Lazy<(string Diffuse, string? Normal)>(() =>
+        {
+            lock (_renderGate)
+            {
+                RunLimits.Check();
+                return BuildCore(key, destination, replacements);
+            }
+        }, LazyThreadSafetyMode.ExecutionAndPublication));
         try { return lazy.Value; }
         catch { _variants.TryRemove(key, out _); throw; }
     }
@@ -290,13 +300,14 @@ public sealed class RecipeTextureMapper
     private TextureImage ForLodShader(string path, TextureImage image)
     {
         if (_pbrBrightness is not { } brightness || !IsPbrAlbedo(path)) return image;
-        var pixels = (byte[])image.Pixels.Clone();
+        // The renderer owns this freshly decoded tile until it has been blitted.
+        var pixels = image.Pixels;
         var (rmaos, mask) = PbrLodTextures.FindCompanionMaps(_assets, path);
         var rule = _pbrCatalog?.Match(path);
         PbrLodConverter.BakeMaterialMaps(pixels, image.Width, image.Height,
             rmaos is null ? null : ReadAsset(rmaos), mask is null ? null : ReadAsset(mask), rule?.ColorScale);
         PbrLodConverter.ApplyCurve(pixels, brightness / _recipes.Brightness);
-        return image with { Pixels = pixels };
+        return image;
     }
 
     private bool Record(string model, LodMeshPart part, string source, string destination, string status, string detail)

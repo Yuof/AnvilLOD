@@ -43,7 +43,8 @@ public sealed record TerrainWorldResult(string Worldspace, int LandscapeCells, i
 public sealed record TerrainPerformance(int BuiltTiles, int ReusedTiles, IReadOnlyDictionary<string,double> Timings);
 public sealed record TerrainGenerationResult(string OutputFolder, IReadOnlyList<TerrainWorldResult> Worlds,
     IReadOnlyList<TerrainTileResult> Tiles, IReadOnlyList<string> Warnings, double Seconds, string? PreviousOutput, OutputSnapshot Output,
-    IReadOnlyList<TerrainMaterialReport>? Materials = null, TerrainPerformance? Performance = null);
+    IReadOnlyList<TerrainMaterialReport>? Materials = null, TerrainPerformance? Performance = null,
+    int? DefaultTextureInputs = null);
 
 public static class TerrainGeneration
 {
@@ -102,20 +103,19 @@ public static class TerrainGeneration
         string defaultNormal = TerrainDefaultTexture.Resolve(request.Game, game.DataFolder, normal: true);
         progress?.Report("Default landscape diffuse: " + defaultDiffuse);
         var wanted=request.Worldspaces is {Count:>0}?new HashSet<string>(request.Worldspaces,StringComparer.OrdinalIgnoreCase):null;
-        var worlds=game.LoadOrder.PriorityOrder.Worldspace().WinningOverrides().Where(w=>!w.IsDeleted && w.EditorID is {} id && (wanted is null||wanted.Contains(id))).ToArray();
+
         var owned = new OutputSnapshot();
         var reports=new List<TerrainWorldResult>();var tiles=new List<TerrainTileResult>();var warnings=new List<string>(game.Warnings);
+        var worlds=WorldspaceNames.Read(game, Warn).Values.Where(w=>!w.IsDeleted && w.EditorID is {} id && (wanted is null||wanted.Contains(id))).ToArray();
         // Every missing input is found before the first tile, so one run reports them all.
         progress?.Report("Checking landscape textures and terrain coverage...");
-        var inputIssues=TerrainInputs.Check(game,assets,request,ct);
+        var records=TerrainRecords.Read(game,ct,worlds.Select(w=>w.FormKey).ToHashSet());
+        var inputIssues=TerrainInputs.Check(game,assets,request,ct,records);
         if(inputIssues.Where(i=>i.Blocking).ToArray() is {Length:>0} blocking)throw new InvalidDataException(TerrainInputs.Describe(blocking));
         var materialReports = new HashSet<TerrainMaterialReport>();
         var timings=new Dictionary<string,double>();int built=0,reused=0;
         // Decoded once for the run: worldspaces share most of their landscape textures.
         var textures=new TerrainTextures(assets,ct);
-        // Found once for the run, not once per worldspace and season.
-        progress?.Report("Reading landscape and cell records...");
-        var records=TerrainRecords.Read(game,ct,worlds.Select(w=>w.FormKey).ToHashSet());
         void Warn(string s){warnings.Add(s);progress?.Report("WARNING: "+s);}
         foreach(var issue in inputIssues)Warn(issue.Message);
         var seasons = request.Seasons ? SeasonalAssets.Read(game,assets,"LandTextures",request.SeasonsStrict,Warn,PenguLOD.Core.Lod.SeasonSwaps.Selection(request.OnlySeasons)) : new Dictionary<string,Dictionary<Mutagen.Bethesda.Plugins.FormKey,Mutagen.Bethesda.Plugins.FormKey>>();
@@ -185,7 +185,8 @@ public static class TerrainGeneration
         OutputSnapshot output;using(WorkTiming.Measure("output-verification"))output=OutputSnapshot.Capture(stage.Payload,progress,ct);
         beforePublish?.Invoke(stage.Payload,output);
         stage.Commit(progress);
-        return new(request.OutputFolder,reports,tiles,warnings,watch.Elapsed.TotalSeconds,stage.PreviousOutput,output,materials,performance);
+        int substitutions = inputIssues.Count(issue => issue.Code is TerrainInputs.MissingTexture or TerrainInputs.UnresolvedTexture);
+        return new(request.OutputFolder,reports,tiles,warnings,watch.Elapsed.TotalSeconds,stage.PreviousOutput,output,materials,performance,substitutions);
         void Write(string relative,byte[] bytes) { var (file,hash)=Put(relative,bytes);owned.Files[file]=hash; }
         // Safe from any worker: every tile has its own files, and the caller records the hash.
         (string File,string Hash) Put(string relative,byte[] bytes) => Measure("terrain-writing",()=>

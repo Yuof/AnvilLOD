@@ -104,6 +104,7 @@ public static partial class Program
           --game-ini <path>      Override Skyrim archive settings explicitly
           --cache-folder <path>  Override the generated tree-billboard cache location
           --threads <n>          Worker limit (0 = available processors minus one)
+          --zip-outputs          Compress each completed output to a mod manager ZIP beside its folder
           --keep-previous <n>    Earlier copies of each output kept beside it after publication, 0-100 (default 1)
           --previous-days <n>    Days an earlier copy is kept after it was replaced, 0-3650 (default 14; 0 = no limit)
           --profile <name>       MO2 profile (default: the instance's selected profile)
@@ -403,6 +404,7 @@ public static partial class Program
             }
         }
         return request with {Resume=!a.Has("no-resume")&&request.Resume,VerifySourceContents=a.Has("verify-source-contents")||request.VerifySourceContents,
+            ZipOutputs=a.Has("zip-outputs")||request.ZipOutputs,
             ExpandOutputScope=a.Has("expand-output-scope")||request.ExpandOutputScope,
             KeepPrevious=a.Integer("keep-previous",request.KeepPrevious,0,OutputRetention.Maximum),
             PreviousDays=a.Integer("previous-days",request.PreviousDays,0,OutputRetention.MaximumDays),
@@ -441,7 +443,7 @@ public static partial class Program
         if(a.Get("report") is { } file)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(file))!);
-            File.WriteAllText(file,JsonSerializer.Serialize(new{result.Success,result.FailedStage,result.Error,result.JobFolder,result.Journal,result.LodReceipt,result.Diagnostics},PersistentPipeline.Json));
+            File.WriteAllText(file,JsonSerializer.Serialize(new{result.Success,result.FailedStage,result.Error,result.JobFolder,result.Journal,result.LodReceipt,result.Diagnostics,result.Archives},PersistentPipeline.Json));
         }
         Console.WriteLine("Saved job: "+result.JobFolder);
         return result.Success?0:Fail(result.Error!);
@@ -590,7 +592,7 @@ public static partial class Program
         if(generate)
         {
             var generated=GenerationPipeline.Run(new(Lod:req,Resume:!a.Has("no-resume"),VerifySourceContents:a.Has("verify-source-contents"),Preflight:!a.Has("no-preflight"),TextureCompute:a.Get("texture-compute")??"Auto",ExpandOutputScope:a.Has("expand-output-scope"),
-                KeepPrevious:a.Integer("keep-previous",OutputRetention.Default,0,OutputRetention.Maximum),
+                ZipOutputs:a.Has("zip-outputs"),KeepPrevious:a.Integer("keep-previous",OutputRetention.Default,0,OutputRetention.Maximum),
                 PreviousDays:a.Integer("previous-days",OutputRetention.DefaultDays,0,OutputRetention.MaximumDays)),
                 CacheFolder(a),sync,Cancellation);
             Console.WriteLine("Saved job: "+generated.JobFolder);

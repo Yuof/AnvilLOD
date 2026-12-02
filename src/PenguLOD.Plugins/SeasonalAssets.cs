@@ -22,14 +22,21 @@ internal static class SeasonalAssets
     public static IReadOnlyDictionary<string, Dictionary<FormKey, FormKey>> Read(GameContext game, AssetIndex assets, string section,
         bool strict = false, Action<string>? warn = null, IReadOnlySet<string>? only = null)
     {
+        return Read(game, assets, new HashSet<string>([section], StringComparer.OrdinalIgnoreCase), strict, warn, only);
+    }
+
+    internal static IReadOnlyDictionary<string, Dictionary<FormKey, FormKey>> Read(GameContext game, AssetIndex assets, IReadOnlySet<string> sections,
+        bool strict, Action<string>? warn, IReadOnlySet<string>? only)
+    {
         var result = new Dictionary<string, Dictionary<FormKey, FormKey>>();
         foreach (var path in SeasonFiles(assets))
         {
             if (SeasonSwaps.SeasonOf(GamePath.GetFileName(path)) is not { } season || only?.Contains(season) == false
                 || !assets.TryOpen(path, out var stream)) continue;
             using var reader = new StreamReader(stream);
-            foreach (var swap in SeasonSwaps.Parse(reader.ReadToEnd()).Where(s => s.Section.Equals(section, StringComparison.OrdinalIgnoreCase)))
+            foreach (var swap in SeasonSwaps.Parse(reader.ReadToEnd()).Where(s => sections.Contains(s.Section)))
             {
+                var section = swap.Section;
                 var from = SeasonalCoverage.Resolve(game,section,swap.Base); var to = SeasonalCoverage.Resolve(game,section,swap.Swap);
                 if (from is null || to is null)
                 {
@@ -78,7 +85,7 @@ internal static class SeasonalAssets
         if (!path.StartsWith(@"meshes\")) path = @"meshes\" + path;
         string stem = Tree3DModels.Stem(path) + $"_{target.ID:x8}";
         TreeBillboard? billboard = null;
-        foreach (var plugin in game.LinkCache.ResolveAllContexts<ITree,ITreeGetter>(target).Select(c=>c.ModKey).Append(target.ModKey).Distinct())
+        foreach (var plugin in game.LinkCache.ResolveAllContexts<ITree,ITreeGetter>(target).Select(c=>c.ModKey).Prepend(target.ModKey).Distinct())
         {
             string root = $@"textures\terrain\lodgen\{plugin.FileName.String}\{stem}";
             foreach (var (suffix,first) in new[]{(".dds",false),("_1.dds",true)})

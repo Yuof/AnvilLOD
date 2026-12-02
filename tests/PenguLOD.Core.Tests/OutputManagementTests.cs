@@ -10,6 +10,91 @@ namespace PenguLOD.Core.Tests;
 
 public sealed class OutputManagementTests : IDisposable
 {
+    [Fact]
+    public void AFilteredTextureRunArchivesItsPublishedPreview()
+    {
+        using var f = new TextureFixture();
+        var textures = f.Request with { OutputFolder = Folder("preview"), Stitched = false, Trees = true, ModelFilter = "tree" };
+        var result = GenerationPipeline.Run(new(Textures: textures, ZipOutputs: true), Folder("cache"));
+        Assert.True(result.Success, result.Error);
+        using var zip = System.IO.Compression.ZipFile.OpenRead(Assert.Single(result.Archives));
+        Assert.Contains(zip.Entries, entry => entry.FullName.EndsWith(".dds", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void CompletedStagesCanBeZippedOnReuseWithoutWrappingTheDataDirectory()
+    {
+        using var f = new TerrainFixture();
+        var request = new GenerationPipelineRequest(Textures: f.Textures.Request, Terrain: f.Request);
+        string cache = Folder("cache");
+        var original = GenerationPipeline.Run(request, cache);
+        Assert.True(original.Success, original.Error);
+        Assert.Empty(original.Archives);
+        Assert.False(File.Exists(f.Output + ".zip"));
+
+        request = request with { ZipOutputs = true };
+        File.WriteAllText(Path.Combine(f.Output, "meta.ini"), "manager-specific");
+        string ini = Path.Combine(f.Output, "SKSE", "Plugins", "PenguLOD.ini");
+        Directory.CreateDirectory(Path.GetDirectoryName(ini)!);
+        File.WriteAllText(ini, "[LOD]");
+        var result = GenerationPipeline.Run(request, cache);
+        Assert.True(result.Success, result.Error);
+        Assert.All(result.Journal.Stages, stage => Assert.True(stage.Reused));
+        Assert.Equal(2, result.Archives.Count);
+        foreach (var stage in result.Journal.Stages)
+        {
+            string root = stage.Plan.OutputFolder;
+            Assert.Contains(root + ".zip", result.Archives);
+            using var zip = System.IO.Compression.ZipFile.OpenRead(root + ".zip");
+            var expected = stage.Output!.Files.Keys.ToList();
+            if (root == f.Output) expected.Add("SKSE/Plugins/PenguLOD.ini");
+            Assert.Equal(expected.Order(StringComparer.Ordinal), zip.Entries.Select(e => e.FullName).Order(StringComparer.Ordinal));
+            foreach (var entry in zip.Entries)
+            {
+                using var stream = entry.Open();
+                Assert.Equal(OutputSnapshot.HashFile(Path.Combine(root, entry.FullName)),
+                    Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream)));
+            }
+        }
+
+        // A failed replacement leaves the last usable ZIP intact.
+        var terrain = result.Journal.Stages.Single(s => s.Plan.Id == StageIds.Terrain);
+        string archiveHash = OutputSnapshot.HashFile(f.Output + ".zip");
+        terrain.Output!.Files[terrain.Output.Files.Keys.First()] = "unexpected";
+        Assert.Throws<IOException>(() => OutputArchive.Write(terrain, null, default));
+        Assert.Equal(archiveHash, OutputSnapshot.HashFile(f.Output + ".zip"));
+
+        File.Delete(f.Output + ".zip");
+        using (System.IO.Compression.ZipFile.Open(f.Output + ".zip", System.IO.Compression.ZipArchiveMode.Create)) { }
+        string foreignHash = OutputSnapshot.HashFile(f.Output + ".zip");
+        var conflict = GenerationPipeline.Run(request, cache);
+        Assert.False(conflict.Success);
+        Assert.Equal("zip-outputs", conflict.FailedStage);
+        Assert.Equal(foreignHash, OutputSnapshot.HashFile(f.Output + ".zip"));
+        Assert.Single(conflict.Archives);
+    }
+
+    [Fact]
+    public void NearTreeCoverageCountsSelectedPlacementsAndMeasuredBaseBlocks()
+    {
+        var near = new QuadKey("Forest", LodLevel.Lod4, -4, 0);
+        var far = near with { Level = LodLevel.Lod8 };
+        static LodReference Tree(string mesh) => new("1", "2", null, "Forest", "trees", default, default, 1,
+            new(mesh, mesh, null, null), LodReferenceFlags.None);
+        var generated = Tree(Tree3DSource.Prefix + "4|native|oak.nif");
+        var installed = Tree(Tree3DSource.Prefix + "4|lod|fir.nif");
+        var card = Tree(TreeCardSource.Prefix + "pine.dds");
+        var quads = new Dictionary<QuadKey, IReadOnlyList<LodReference>>
+        { [near] = [installed, generated, generated, card, Tree("rock.nif")], [far] = [generated] };
+        var costs = new OutputCostReport();
+        var block = new BlockCost(near.RelativePath.Replace('\\', '/'), "Forest", 4, "base", 100,
+            [new("objects", 20, 50, 1), new("tree3d", 85, 100, 1), new("treecard", 4, 8, 1)]);
+        costs.Blocks.AddRange([block, block with { File = "Forest.4.-4.0.WIN.bto" }, block with { File = far.RelativePath }]);
+        Assert.Equal(new(1, 2, 1, 85), Lod4TreeCoverage.Measure(quads, costs, default));
+        costs.Blocks[0] = block with { Layers = null, Unavailable = "mesh unreadable" };
+        Assert.Null(Lod4TreeCoverage.Measure(quads, costs, default).TreeTriangles);
+    }
+
     private readonly string _root = Path.Combine(Path.GetTempPath(), "pengulod-output-tests-" + Guid.NewGuid().ToString("N"));
     private string Folder(string name) => Path.Combine(_root, name);
     private string Put(string folder, string path, byte[] bytes)

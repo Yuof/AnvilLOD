@@ -55,6 +55,7 @@ public sealed partial class MainWindow : Window
     private IReadOnlyList<BadTexture> _badTextures = [];
     private string _textureSourceSignature = "";
     private string? _lastRunFolder;
+    internal string? LastRunFolder => _lastRunFolder;
     private bool _closing, _allowClose;
     private readonly Stopwatch _watch = new();
     private string _selectedPage = "Overview";

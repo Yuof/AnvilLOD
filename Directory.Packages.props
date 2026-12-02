@@ -13,7 +13,7 @@
     <PackageVersion Include="Avalonia.Headless.XUnit" Version="12.1.4" />
     <PackageVersion Include="BCnEncoder.Net" Version="2.3.0" />
     <!-- Plugin / load order / BSA access. Requires net9.0+ (we target net10.0). -->
-    <PackageVersion Include="Mutagen.Bethesda.Skyrim" Version="0.54.2" />
+    <PackageVersion Include="Mutagen.Bethesda.Skyrim" Version="0.54.4" />
 
     <!-- Tests -->
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="17.12.0" />

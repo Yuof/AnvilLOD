@@ -312,6 +312,8 @@ public sealed class DesktopSettings : ObservableObject
     private decimal _authorTreeHeight = 256m;
     public decimal AuthorTreeHeight { get => _authorTreeHeight; set => Set(ref _authorTreeHeight, value); }
 
+    private bool _zipOutputs;
+    public bool ZipOutputs { get => _zipOutputs; set => Set(ref _zipOutputs, value); }
     private bool _resumeCompletedStages = true;
     public bool ResumeCompletedStages { get => _resumeCompletedStages; set => Set(ref _resumeCompletedStages, value); }
     private bool _expandOutputScope;

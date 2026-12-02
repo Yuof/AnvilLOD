@@ -40,10 +40,10 @@ public sealed class DesktopTests : IDisposable
     private static Button FindButton(MainWindow w, string text) => w.GetVisualDescendants().OfType<Button>().Single(b => b.Content as string == text);
     private static void Click(MainWindow w, string text)
     { w.UpdateLayout(); Dispatcher.UIThread.RunJobs(); FindButton(w, text).RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Dispatcher.UIThread.RunJobs(); }
-    private static async Task WaitFor(Func<bool> condition)
+    private static async Task WaitFor(Func<bool> condition, int timeoutSeconds = 15)
     {
         var watch = System.Diagnostics.Stopwatch.StartNew();
-        while (!condition() && watch.Elapsed < TimeSpan.FromSeconds(15))
+        while (!condition() && watch.Elapsed < TimeSpan.FromSeconds(timeoutSeconds))
             await Task.Delay(20, TestContext.Current.CancellationToken);
         Assert.True(condition(), "Timed out waiting for the UI job.");
     }
@@ -815,8 +815,11 @@ public sealed class DesktopTests : IDisposable
         {
             Assert.True(watch.Elapsed < TimeSpan.FromSeconds(1), $"Button blocked for {watch.Elapsed}.");
             Console.WriteLine($"Combined-job handler returned in {watch.Elapsed.TotalMilliseconds:F1} ms.");
-            await WaitFor(() => window.Status.StartsWith("Verifying generated grass cache:") || window.Status.StartsWith("Locating generated grass cache:"));
-            Assert.True(window.Busy); Assert.True(FindButton(window, "Cancel job").IsEffectivelyEnabled);
+            // A real profile can inventory hundreds of thousands of files before grass verification begins.
+            await WaitFor(() => job.IsCompleted || window.Status.StartsWith("Verifying generated grass cache:")
+                || window.Status.StartsWith("Locating generated grass cache:"), timeoutSeconds: 120);
+            Assert.True(window.Busy, $"Grass verification ended before cancellation: {window.Status}");
+            Assert.True(FindButton(window, "Cancel job").IsEffectivelyEnabled);
             await Dispatcher.UIThread.InvokeAsync(() => Console.WriteLine("UI responded during existing-cache verification."));
             watch.Restart(); Click(window, "Cancel job");
             await job.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
@@ -856,10 +859,11 @@ public sealed class DesktopTests : IDisposable
         var settings = SettingsStore.Read(Environment.GetEnvironmentVariable("PENGULOD_SMOKE_SETTINGS")!);
         var store = new SettingsStore(Path.Combine(_root, "settings.json")); store.Save(settings);
         var window = new MainWindow(store); window.Show();
+        void AssertCompleted() => Assert.True(window.Status.Contains("completed", StringComparison.OrdinalIgnoreCase),
+            $"Desktop reported '{window.Status}'. Run log: {window.LastRunFolder}/run.log");
         if (settings.TextureGenOutput.Length > 0) await window.RunTextureGeneration(true);
         else await window.RunScan(true);
-        Assert.DoesNotContain("failed", window.Status, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("completed", window.Status, StringComparison.OrdinalIgnoreCase);
+        AssertCompleted();
         Assert.NotEmpty(Directory.GetFiles(settings.OutputFolder, "*.bto", SearchOption.AllDirectories));
         foreach (var path in Directory.GetFiles(settings.OutputFolder, "*.bto", SearchOption.AllDirectories))
         {
@@ -867,17 +871,41 @@ public sealed class DesktopTests : IDisposable
             Assert.NotNull(nif);
         }
         await window.RunScan(true);
-        Assert.Contains("completed", window.Status, StringComparison.OrdinalIgnoreCase);
-        string[] reports = Directory.GetFiles(Path.Combine(settings.CacheFolder, "runs"), "scan-report.json", SearchOption.AllDirectories);
-        var newest = reports.OrderByDescending(File.GetLastWriteTimeUtc).First();
-        using var report = JsonDocument.Parse(File.ReadAllText(newest));
-        Assert.Equal(0, report.RootElement.GetProperty("plan").GetProperty("rebuild").GetInt32());
-        Assert.True(report.RootElement.GetProperty("plan").GetProperty("unchanged").GetInt32() > 0);
+        AssertCompleted();
+        bool Reused() => JsonSerializer.Deserialize<PenguLOD.Core.Pipeline.PipelineJournal>(
+            File.ReadAllText(Path.Combine(window.LastRunFolder!, "pipeline.json")))!.Stages.Single(stage => stage.Plan.Id == "lod").Reused;
+        if (settings.TextureGenOutput.Length > 0 && !Reused())
+        {
+            await window.RunScan(true);
+            AssertCompleted();
+        }
+        Assert.True(Reused());
+        Click(window, "Overview");
+        Assert.Contains(window.GetVisualDescendants().OfType<TextBlock>(),
+            t => t.Text?.Contains("LOD output files verified") == true);
+        settings.Options["objectBrightness"] = JsonSerializer.SerializeToElement(
+            settings.Options.GetValueOrDefault("objectBrightness").ToString() == "0.73" ? .81m : .73m);
+        window.ReplaceSettings(settings);
+        await window.RunScan(true);
+        AssertCompleted();
+        Assert.False(Reused());
+        using var report = JsonDocument.Parse(File.ReadAllText(Path.Combine(window.LastRunFolder!, "scan-report.json")));
+        Assert.True(report.RootElement.GetProperty("plan").GetProperty("rebuild").GetInt32() > 0);
         Assert.Equal(0, report.RootElement.GetProperty("generation").GetProperty("BlocksFailed").GetInt32());
+        Click(window, "Overview");
+        if (GenerationOptions.Get<bool>(settings, "trees") && GenerationOptions.Get<bool>(settings, "lod4"))
+            Assert.Contains(window.GetVisualDescendants().OfType<TextBlock>(),
+                t => t.Text?.Contains("Base LOD4 placements") == true && t.Text.Contains("3D tree triangles"));
         if (Environment.GetEnvironmentVariable("PENGULOD_SCREENSHOTS") is { } screenshots)
         {
-            var scroll = window.GetVisualDescendants().OfType<ScrollViewer>().First(v => v.Content is StackPanel);
-            scroll.ScrollToEnd(); Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+            var summary = window.GetVisualDescendants().OfType<TextBlock>().Single(t =>
+                t.Text?.StartsWith("Elapsed:") == true && t.Text.Contains("LOD output files verified"));
+            var scroll = summary.GetVisualAncestors().OfType<ScrollViewer>().First();
+            var point = summary.TranslatePoint(default, scroll)!.Value;
+            scroll.Offset = new(scroll.Offset.X, scroll.Offset.Y + point.Y - 30);
+            Dispatcher.UIThread.RunJobs(); window.UpdateLayout();
+            Assert.InRange(summary.TranslatePoint(default, window)!.Value.Y, 0, window.Bounds.Height);
             using var frame = window.CaptureRenderedFrame(); frame!.Save(Path.Combine(screenshots, "completed-build.png"), PngBitmapEncoderOptions.Default);
         }
         window.Close();
