@@ -418,7 +418,7 @@ internal sealed class TerrainRecords
         foreach (var ctx in game.LoadOrder.PriorityOrder.Cell().WinningContextOverrides(game.LinkCache))
         {
             ct.ThrowIfCancellationRequested();
-            var cell = ctx.Record;
+            var cell = PartialForms.Whole(game.LinkCache, ctx.Record);
             // The worldspace's persistent reference container can carry a synthetic grid coordinate.
             if (cell.IsDeleted || (cell.MajorRecordFlagsRaw & 0x400) != 0 || cell.Grid is not { } point
                 || !ctx.TryGetParentSimpleContext<IWorldspaceGetter>(out var ws) || !worlds.Contains(ws.Record.FormKey)

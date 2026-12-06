@@ -15,7 +15,7 @@ internal static class WorldspaceNames
             .GroupBy(c => c.Record.EditorID!, StringComparer.OrdinalIgnoreCase))
         {
             var sorted = group.OrderBy(c => rank[c.ModKey]).ThenBy(c => c.Record.FormKey.ToString(), StringComparer.Ordinal).ToArray();
-            names.Add(group.Key, sorted[0].Record);
+            names.Add(group.Key, PartialForms.Whole(game.LinkCache, sorted[0].Record));
             foreach (var other in sorted.Skip(1))
                 warn?.Invoke($"Worldspaces share the LOD name {group.Key}. Using {sorted[0].Record.FormKey} from {sorted[0].ModKey}, skipping {other.Record.FormKey} from {other.ModKey}.");
         }

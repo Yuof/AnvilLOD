@@ -459,8 +459,9 @@ public sealed class MutagenReferenceScanner : IReferenceScanner
                     && worldsByKey.TryGetValue(cws.Record.FormKey, out var cellWorld) && cellWorld.EditorID is { } cid)
                 {
                     if (targetsByChild.TryGetValue(cid, out var tgt)) tgt.Cells.Add((grid.Point.X, grid.Point.Y));
-                    else if (parentNames.Contains(cid) && cctx.Record.WaterHeight is { } wh && float.IsFinite(wh) && MathF.Abs(wh) < 1_000_000f
-                             && cctx.Record.Flags.HasFlag(Cell.Flag.HasWater)
+                    else if (parentNames.Contains(cid) && PartialForms.Whole(linkCache, cctx.Record) is var wc
+                             && wc.WaterHeight is { } wh && float.IsFinite(wh) && MathF.Abs(wh) < 1_000_000f
+                             && wc.Flags.HasFlag(Cell.Flag.HasWater)
                              && configs.Values.Any(c => c.Bounds is not null && c.Parent.Equals(cid, StringComparison.OrdinalIgnoreCase) && c.Covers(grid.Point.X, grid.Point.Y)))
                         parentCellWater[(cid, grid.Point.X, grid.Point.Y)] = wh;   // the cell's own water (rivers, ponds): the terrain LOD water the child hides
                 }

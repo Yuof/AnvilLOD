@@ -44,7 +44,7 @@ public static class TerrainReader
         foreach (var cctx in game.LoadOrder.PriorityOrder.Where(l => !SplitPluginWriter.IsOcclusion(l.ModKey.FileName.String)).Cell().WinningContextOverrides(game.LinkCache))
         {
             ct.ThrowIfCancellationRequested();
-            var cell = cctx.Record;
+            var cell = PartialForms.Whole(game.LinkCache, cctx.Record);
             if (cell.Grid is not { } cgrid || !cell.Flags.HasFlag(Cell.Flag.HasWater)) continue;
             if (!cctx.TryGetParentSimpleContext<IWorldspaceGetter>(out var cws) || !worlds.TryGetValue(cws.Record.FormKey, out var world)) continue;
             // A sentinel ("no water", FLT_MAX) or nonsense cell value falls back to the worldspace default, as TerrainSource does.
