@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using PenguLOD.Core.Pipeline;
 using PenguLOD.Core.Paths;
 using System.Diagnostics;
@@ -30,6 +31,9 @@ public sealed class VirtualDataIndex
     private IReadOnlyList<string> _indexedRoots = [];
     // Amethyst file rules per layer (null where files land as they are), parallel to Layers.
     private IReadOnlyList<AmethystLayerRules?> _rules = [];
+    // Folders FindLoose has listed. A file outside the index is looked for in every layer, so each folder is listed once, not once per file.
+    private readonly ConcurrentDictionary<string, string[]> _listings = new(StringComparer.Ordinal);
+    private string[] ListFolder(string folder) => _listings.GetOrAdd(folder, f => GamePath.ListFolder(f).ToArray());
 
     private VirtualDataIndex(IReadOnlyList<string> layers, Dictionary<string, string> root,
         Dictionary<string, string> loose, TimeSpan time, int missing)
@@ -237,13 +241,13 @@ public sealed class VirtualDataIndex
                 foreach (var source in rules.Sources(mapped))
                 {
                     if (rules.Map(source) != mapped) continue;
-                    var found = GamePath.ResolveAllExisting(Layers[i], source.Replace('/', '\\')).LastOrDefault(File.Exists);
+                    var found = GamePath.ResolveAllExisting(Layers[i], source.Replace('/', '\\'), ListFolder).LastOrDefault(File.Exists);
                     if (found is not null && !File.Exists(found + ".mohidden")) return found;
                 }
                 continue;
             }
             // Same rule as the index: of case variants within one layer, the last in ordinal order wins.
-            var full = GamePath.ResolveAllExisting(Layers[i], key).LastOrDefault(File.Exists);
+            var full = GamePath.ResolveAllExisting(Layers[i], key, ListFolder).LastOrDefault(File.Exists);
             if (full is not null && !File.Exists(full + ".mohidden")) return full;
         }
         return null;

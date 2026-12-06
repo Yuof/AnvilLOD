@@ -79,7 +79,7 @@ public static class GamePath
     /// Every existing path matching <paramref name="dataRelativePath"/> case-insensitively, in ordinal order. A mod on a
     /// case-sensitive filesystem can hold both "meshes" and "Meshes"; the game sees them as one folder.
     /// </summary>
-    public static IReadOnlyList<string> ResolveAllExisting(string root, string dataRelativePath)
+    public static IReadOnlyList<string> ResolveAllExisting(string root, string dataRelativePath, Func<string, IEnumerable<string>>? listFolder = null)
     {
         var relative = ToHostPath(dataRelativePath);
         if (Path.IsPathRooted(relative)) throw new ArgumentException("Expected a Data-relative path.", nameof(dataRelativePath));
@@ -90,17 +90,15 @@ public static class GamePath
         {
             var next = new List<string>();
             foreach (var dir in current)
-            {
-                if (!Directory.Exists(dir)) continue;
-                next.AddRange(Directory.EnumerateFileSystemEntries(dir)
-                    .Where(p => string.Equals(Path.GetFileName(p), part, StringComparison.OrdinalIgnoreCase)));
-            }
+                next.AddRange((listFolder ?? ListFolder)(dir).Where(p => string.Equals(Path.GetFileName(p), part, StringComparison.OrdinalIgnoreCase)));
             if (next.Count == 0) return [];
             next.Sort(StringComparer.Ordinal);
             current = next;
         }
         return current;
     }
+
+    public static IEnumerable<string> ListFolder(string folder) => Directory.Exists(folder) ? Directory.EnumerateFileSystemEntries(folder) : [];
 
     /// <summary>Lower-cased, backslash-separated, no leading "data\" — the form used as a cache/index key.</summary>
     public static string Normalize(string path)
