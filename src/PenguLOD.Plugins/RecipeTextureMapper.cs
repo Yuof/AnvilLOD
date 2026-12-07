@@ -262,7 +262,10 @@ public sealed class RecipeTextureMapper
             void Save(RecipeRenderedTexture texture)
             { string path = GamePath.ToFileSystemPath(scratch, texture.Destination); Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllBytes(path, texture.Bytes); }
             byte[]? ReadGenerated(string path) { string file = GamePath.ToFileSystemPath(scratch, path); return File.Exists(file) ? File.ReadAllBytes(file) : null; }
-            var renderer = new TextureRecipeRenderer(_recipes, _read, Save, replacements: replacements, readGenerated: ReadGenerated,
+            // Atlas tiles often share one source; a variant reads each file once.
+            var sources = new Dictionary<string, byte[]?>(StringComparer.OrdinalIgnoreCase);
+            byte[]? Read(string path) => sources.TryGetValue(path, out var bytes) ? bytes : sources[path] = _read(path);
+            var renderer = new TextureRecipeRenderer(_recipes, Read, Save, replacements: replacements, readGenerated: ReadGenerated,
                 prepareSource: _pbrBrightness is null ? null : ForLodShader);
             byte[] diffuse = renderer.Build(destination); byte[]? normal = renderer.BuildNormal(destination);
             string stem = @"textures\pengulod\recipes\" + OutputSnapshot.HashText(key + Convert.ToHexString(SHA256.HashData(diffuse))
