@@ -10,12 +10,12 @@ public sealed record TextureImage(byte[] Pixels, int Width, int Height);
 /// <summary>Native resizing, stitching and DDS output; normal vectors and alpha survive the mip chain.</summary>
 public static class TextureImages
 {
-    public static TextureImage Decode(byte[] bytes)
+    public static TextureImage Decode(byte[] bytes, int minWidth = int.MaxValue, int minHeight = int.MaxValue)
     {
         if (bytes.Length >= 148 && bytes.AsSpan(84, 4).SequenceEqual("DX10"u8)
             && BitConverter.ToInt32(bytes, 128) is 95 or 96)
             bytes = NativeTextureConverter.Bc6ToBc7(bytes);
-        var d = DdsFile.DecodeTopMip(bytes);
+        var d = DdsFile.DecodeMip(bytes, minWidth, minHeight);
         return new(d.Rgba, d.Width, d.Height);
     }
 

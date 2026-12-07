@@ -71,7 +71,10 @@ public sealed class TextureRecipeRenderer
                 foreach (var tile in plan.Tiles)
                 {
                     var source = Resolve(tile.Source, destination); inputs.Add(source.Path);
-                    var colour = TextureImages.Decode(source.Bytes);
+                    // Blit halves a larger source to below twice the tile anyway, so a stored mip of at least twice the tile's size is
+                    // enough: a tile of a few dozen pixels does not decode (and convert) a 16K top level.
+                    int sourceWidth = 2 * (int)MathF.Round(tile.Width * _recipes.BaseSize), sourceHeight = 2 * (int)MathF.Round(tile.Height * _recipes.BaseSize);
+                    var colour = TextureImages.Decode(source.Bytes, sourceWidth, sourceHeight);
                     // The colour texture of a tile, by the path it was read from, before it is placed (a PBR albedo is converted here).
                     if (_prepareSource is not null) colour = _prepareSource(source.Path, colour);
                     TextureImages.Blit(image, colour, tile, _recipes.BaseSize, false, _recipes.Brightness);
@@ -84,7 +87,7 @@ public sealed class TextureRecipeRenderer
                         if (source.NormalOverride is not null) throw new MissingReplacementTextureException(normalPath, "normal");
                         _warn("Used a flat normal map for " + source.Path);
                     }
-                    TextureImages.Blit(normal, normalBytes is null ? TextureImages.Blank(4, 4, true) : TextureImages.Decode(normalBytes), tile, _recipes.BaseSize, true);
+                    TextureImages.Blit(normal, normalBytes is null ? TextureImages.Blank(4, 4, true) : TextureImages.Decode(normalBytes, sourceWidth, sourceHeight), tile, _recipes.BaseSize, true);
                 }
                 bool alpha = plan.Tiles.Any(t => t.Alpha);
                 if (!alpha) for (int i = 3; i < image.Pixels.Length; i += 4) image.Pixels[i] = 255;

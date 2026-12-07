@@ -182,6 +182,24 @@ public static class DdsFile
         return (BcDecoder.DecodeImage(data, info.Width, info.Height, info.Format), info.Width, info.Height, info);
     }
 
+    // The smallest stored level of a block-compressed file that is still at least minWidth x minHeight; the top mip otherwise.
+    public static (byte[] Rgba, int Width, int Height, Info Info) DecodeMip(byte[] file, int minWidth, int minHeight)
+    {
+        var info = ReadInfo(file);
+        if (info.Uncompressed) return DecodeTopMip(file);
+        long Bytes(int w, int h) => (long)((w + 3) / 4) * ((h + 3) / 4) * info.Format.BlockBytes();
+        int width = info.Width, height = info.Height;
+        long offset = info.DataOffset;
+        for (int mip = 1; mip < info.MipCount; mip++)
+        {
+            int w = Math.Max(1, width / 2), h = Math.Max(1, height / 2);
+            long next = offset + Bytes(width, height);
+            if (w < minWidth || h < minHeight || next + Bytes(w, h) > file.Length) break;
+            (width, height, offset) = (w, h, next);
+        }
+        return (BcDecoder.DecodeImage(file.AsSpan((int)offset), width, height, info.Format), width, height, info);
+    }
+
     /// <summary>Throws <see cref="InvalidDataException"/> when the file is too short to hold its top mip.</summary>
     public static void RequireTopMip(byte[] file, Info info)
     {

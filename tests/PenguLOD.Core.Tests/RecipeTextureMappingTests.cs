@@ -8,6 +8,8 @@ using PenguLOD.Meshes.Authoring;
 using PenguLOD.Plugins;
 using PenguLOD.Testing;
 using PenguLOD.Textures;
+using PenguLOD.Textures.Bc;
+using PenguLOD.Textures.Dds;
 using Mutagen.Bethesda;
 
 namespace PenguLOD.Core.Tests;
@@ -23,6 +25,20 @@ public class RecipeTextureMappingTests
         TextureImages.Blit(target, new(pixels, 8, 8), tile, 4, true);
         Assert.InRange(target.Pixels[0], 215, 220); Assert.InRange(target.Pixels[2], 215, 220);
         Assert.InRange(target.Pixels[3], 127, 129);
+    }
+
+    [Fact]
+    public void TilesAreReadFromTheSmallestStoredMipOfTwiceTheirSize()
+    {
+        // Each stored level has its own colour, so the atlas shows which level a tile was read from.
+        var levels = new[] { 64, 32, 16, 8, 4, 2, 1 }.Select((size, i) => Bc7Encoder.EncodeImage(
+            Enumerable.Range(0, size * size).SelectMany(_ => new byte[] { (byte)(250 - i * 40), (byte)(i * 40), 0, 255 }).ToArray(), size, size)).ToList();
+        using var stream = new MemoryStream(); DdsFile.WriteBc7(stream, 64, 64, levels); var dds = stream.ToArray();
+        var rules = Recipes(FormattableString.Invariant($"0\t1\t1\t1\t{Red}\t0.125\t0.125\t0\t0\t{Atlas}\t1\t1"));
+        var atlas = TextureImages.Decode(new TextureRecipeRenderer(rules, path => path == Red ? dds : null, _ => { }).Build(Atlas));
+        Assert.InRange(atlas.Pixels[0], 168, 172);      // the 16 px level for an 8 px tile
+        Assert.Equal(64, TextureImages.Decode(dds).Width);
+        Assert.Equal(4, TextureImages.Decode(dds[..^32], 1, 1).Width);      // a truncated chain stops at its last complete level
     }
     private const string Red = @"textures\red.dds", Green = @"textures\green.dds", Blue = @"textures\blue.dds", Atlas = @"textures\lod\atlas.dds";
     private static TextureRecipeSet Recipes(params string[] lines) => new() { BaseSize = 64, Entries = lines.Select((line, i) => new TextureRecipeEntry("fixture", i + 1, Tile: TextureRecipe.ParseTile(line, false))).ToList() };
