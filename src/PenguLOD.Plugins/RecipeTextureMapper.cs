@@ -29,9 +29,9 @@ public sealed class RecipeTextureMapper
     private readonly float? _pbrBrightness;
     private readonly TruePbrCatalog? _pbrCatalog;
     private readonly object _warnGate = new();
-    // Each full-resolution recipe already parallelizes its texture processing. Rendering several
-    // 4K/8K diffuse, normal and material maps together can exhaust memory during mesh preparation.
-    private readonly object _renderGate = new();
+    // A render holds its source files and, as tiles are read from a stored mip, images below four times a tile's size per side:
+    // a variant of a 16K albedo and normal pair peaks at about 1.5 GB. One render per 4 GiB of memory keeps them within a third of it.
+    private readonly SemaphoreSlim _renderSlots = new(Math.Max(1, (int)(GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / (4L << 30))));
     private readonly ConcurrentDictionary<string, Lazy<(string Diffuse, string? Normal)>> _variants = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, string> _hashes = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, MappingReport> _report = new(StringComparer.Ordinal);
@@ -244,11 +244,13 @@ public sealed class RecipeTextureMapper
         string key = destination + "|" + _recipeFingerprint + "|" + JsonSerializer.Serialize(replacements.OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase));
         var lazy = _variants.GetOrAdd(key, _ => new Lazy<(string Diffuse, string? Normal)>(() =>
         {
-            lock (_renderGate)
+            _renderSlots.Wait();
+            try
             {
                 RunLimits.Check();
                 return BuildCore(key, destination, replacements);
             }
+            finally { _renderSlots.Release(); }
         }, LazyThreadSafetyMode.ExecutionAndPublication));
         try { return lazy.Value; }
         catch { _variants.TryRemove(key, out _); throw; }
